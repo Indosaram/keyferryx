@@ -1,9 +1,15 @@
 //! Broker-owned device keys and persistence. No secret-export API is provided.
-use std::{cell::RefCell, collections::HashMap, fmt, io, path::PathBuf};
+use std::{cell::RefCell, collections::HashMap, fmt, io};
+
+mod file;
+#[cfg(target_os = "macos")]
+mod macos;
 
 use age::secrecy::ExposeSecret;
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use zeroize::Zeroizing;
+
+pub use file::FileStore;
 
 const SERVICE: &str = "org.keyferryx.device";
 
@@ -176,127 +182,95 @@ impl IdentityStore for MemoryStore {
     }
 }
 
-/// Explicitly opted-in Linux fallback. The file contains unencrypted secret keys.
-pub struct FileStore {
-    path: PathBuf,
+/// Access policy actually applied when the OS keystore item was created.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AclStrength {
+    /// Only the creating executable is trusted for silent reads (macOS only).
+    /// Other same-uid binaries trigger a macOS confirmation dialog instead.
+    BinaryScoped,
+    /// Platform default access; no executable restriction was applied.
+    Default,
 }
-impl FileStore {
-    /// # Errors
-    /// Refuses non-Linux platforms or absent explicit opt-in.
-    pub fn new(home: &std::path::Path) -> Result<Self, IdentityError> {
-        if !cfg!(target_os = "linux")
-            || std::env::var_os("KEYFERRYX_ALLOW_FILE_IDENTITY").as_deref()
-                != Some(std::ffi::OsStr::new("1"))
-        {
-            return Err(IdentityError::FileFallbackDisabled);
+
+/// Runs the binary-scoped creation first and falls back to the plain creation.
+///
+/// Kept free of keychain calls so the selection logic is testable everywhere.
+/// # Errors
+/// Returns the fallback error; a failed scoped attempt alone is not fatal.
+#[cfg(any(target_os = "macos", test))]
+fn create_with_acl_fallback(
+    scoped: impl FnOnce() -> Result<(), IdentityError>,
+    fallback: impl FnOnce() -> Result<(), IdentityError>,
+) -> Result<AclStrength, IdentityError> {
+    match scoped() {
+        Ok(()) => Ok(AclStrength::BinaryScoped),
+        Err(error) => {
+            eprintln!("WARNING: binary-scoped ACL failed, using default keychain access: {error}");
+            fallback()?;
+            Ok(AclStrength::Default)
         }
-        eprintln!(
-            "WARNING: file identity fallback stores device keys without OS keystore protection"
-        );
-        Ok(Self {
-            path: home.join("identity.age"),
-        })
-    }
-}
-impl IdentityStore for FileStore {
-    fn load(&self, _device: DeviceId) -> Result<Option<Secret>, IdentityError> {
-        use std::io::Read;
-        let mut file = match std::fs::File::open(&self.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if file.metadata()?.permissions().mode() & 0o777 != 0o600 {
-                return Err(IdentityError::InsecurePermissions);
-            }
-        }
-        let mut secret = Zeroizing::new(Vec::new());
-        file.read_to_end(&mut secret)?;
-        Ok(Some(Secret(secret)))
-    }
-    fn store(&self, _device: DeviceId, secret: &Secret) -> Result<(), IdentityError> {
-        use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&self.path)?;
-        file.write_all(&secret.0)?;
-        file.sync_all()?;
-        Ok(())
-    }
-    fn delete(&self, _device: DeviceId) -> Result<(), IdentityError> {
-        std::fs::remove_file(&self.path)?;
-        Ok(())
     }
 }
 
-/// OS keystore adapter, service `org.keyferryx.device`, account `device:<UUID>`.
-/// On macOS security-framework 3.x lacks safe SecAccess/trusted-application
-/// construction and ItemAddOptions has no access-control setter. The safe
-/// PasswordOptions API instead creates a device-local, unlocked-only item with
-/// USER_PRESENCE: every read requires OS authentication, including broker reads.
-/// This is NOT an executable ACL; signed-binary-only silent access is not claimed.
+/// Stores the item with the platform default access policy.
+fn store_with_default_access(device: DeviceId, secret: &Secret) -> Result<(), IdentityError> {
+    let entry = keyring::Entry::new(SERVICE, &format!("device:{device}"))?;
+    entry.set_secret(secret.0.as_slice())?;
+    Ok(())
+}
+
+/// OS keystore, service `org.keyferryx.device`, account `device:<UUID>`.
+///
+/// # Enforced access control
+/// The broker reads this item on every daemon start and handover, including
+/// headless runs, so reading it must never require user presence.
+///
+/// - macOS: the item is a legacy login-keychain generic password whose
+///   `SecAccess` trusted-application list contains only `std::env::current_exe()`.
+///   That executable reads it silently; any other same-uid binary gets a macOS
+///   confirmation dialog. This is an OS-managed ACL: it does not stop root, code
+///   injection into this binary, or a user explicitly approving another binary.
+///   If ACL creation fails, the item is written with the default keychain access
+///   and a warning is logged; `create` reports which policy was applied.
+/// - Other platforms: the OS keystore default applies with no executable
+///   restriction, because the platform exposes no equivalent per-binary ACL.
+///
+/// Items created earlier keep the ACL they were written with.
 #[derive(Debug, Default)]
 pub struct KeyringStore;
-#[cfg(target_os = "macos")]
-fn mac_options(device: DeviceId) -> security_framework::passwords::PasswordOptions {
-    let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
-        SERVICE,
-        &format!("device:{device}"),
-    );
-    options.use_protected_keychain();
-    options
+impl KeyringStore {
+    /// Creates a keystore item and reports the access policy actually applied.
+    ///
+    /// # Errors
+    /// Returns an error only when storing with the platform default also fails.
+    pub fn create(&self, device: DeviceId, secret: &Secret) -> Result<AclStrength, IdentityError> {
+        #[cfg(target_os = "macos")]
+        {
+            create_with_acl_fallback(
+                || macos::create(device, secret),
+                || store_with_default_access(device, secret),
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            store_with_default_access(device, secret)?;
+            Ok(AclStrength::Default)
+        }
+    }
 }
 impl IdentityStore for KeyringStore {
     fn load(&self, device: DeviceId) -> Result<Option<Secret>, IdentityError> {
-        #[cfg(target_os = "macos")]
-        {
-            match security_framework::passwords::generic_password(mac_options(device)) {
-                Ok(bytes) => Ok(Some(Secret(Zeroizing::new(bytes)))),
-                Err(error) if error.code() == -25300 => Ok(None),
-                Err(error) => Err(error.into()),
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            match keyring::Entry::new(SERVICE, &format!("device:{device}"))?.get_secret() {
-                Ok(bytes) => Ok(Some(Secret(Zeroizing::new(bytes)))),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(error) => Err(error.into()),
-            }
+        match keyring::Entry::new(SERVICE, &format!("device:{device}"))?.get_secret() {
+            Ok(bytes) => Ok(Some(Secret(Zeroizing::new(bytes)))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.into()),
         }
     }
     fn store(&self, device: DeviceId, secret: &Secret) -> Result<(), IdentityError> {
-        #[cfg(target_os = "macos")]
-        {
-            use security_framework::{
-                access_control::{ProtectionMode, SecAccessControl},
-                passwords::AccessControlOptions,
-            };
-            let mut options = mac_options(device);
-            options.set_access_control(SecAccessControl::create_with_protection(
-                Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
-                AccessControlOptions::USER_PRESENCE.bits(),
-            )?);
-            security_framework::passwords::set_generic_password_options(&secret.0, options)?;
-        }
-        #[cfg(not(target_os = "macos"))]
-        keyring::Entry::new(SERVICE, &format!("device:{device}"))?.set_secret(&secret.0)?;
-        Ok(())
+        self.create(device, secret).map(|_| ())
     }
+
     fn delete(&self, device: DeviceId) -> Result<(), IdentityError> {
-        #[cfg(target_os = "macos")]
-        {
-            security_framework::passwords::delete_generic_password_options(mac_options(device))?;
-        }
-        #[cfg(not(target_os = "macos"))]
         keyring::Entry::new(SERVICE, &format!("device:{device}"))?.delete_credential()?;
         Ok(())
     }

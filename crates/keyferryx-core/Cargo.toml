@@ -14,18 +14,29 @@ default = []
 scripted-presence = []
 
 [dependencies]
+age = { version = "0.11", default-features = false }
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 getrandom = "0.3"
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "time", "process", "io-util", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
+security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.61", features = ["Security_Credentials_UI"] }
 windows-future = { version = "0.2", features = ["std"] }
+
+[dev-dependencies]
+base64 = "0.22"
+tempfile = "3"

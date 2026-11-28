@@ -1,5 +1,8 @@
 //! Core of keyferryx: encrypted store, leases, policy, audit, presence.
 
+pub mod crypto;
+pub mod identity;
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -1,0 +1,14 @@
+# keyferryx
+
+Agents use your secrets. They never see them.
+
+Status: early development
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.

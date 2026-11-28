@@ -1,0 +1,9 @@
+//! Core of keyferryx: encrypted store, leases, policy, audit, presence.
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn workspace_tests_run() {
+        assert_eq!(1 + 1, 2);
+    }
+}

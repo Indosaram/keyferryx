@@ -245,16 +245,20 @@ impl IdentityStore for FileStore {
 /// This is NOT an executable ACL; signed-binary-only silent access is not claimed.
 #[derive(Debug, Default)]
 pub struct KeyringStore;
+#[cfg(target_os = "macos")]
+fn mac_options(device: DeviceId) -> security_framework::passwords::PasswordOptions {
+    let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
+        SERVICE,
+        &format!("device:{device}"),
+    );
+    options.use_protected_keychain();
+    options
+}
 impl IdentityStore for KeyringStore {
     fn load(&self, device: DeviceId) -> Result<Option<Secret>, IdentityError> {
         #[cfg(target_os = "macos")]
         {
-            let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
-                SERVICE,
-                &format!("device:{device}"),
-            );
-            options.use_protected_keychain();
-            match security_framework::passwords::generic_password(options) {
+            match security_framework::passwords::generic_password(mac_options(device)) {
                 Ok(bytes) => Ok(Some(Secret(Zeroizing::new(bytes)))),
                 Err(error) if error.code() == -25300 => Ok(None),
                 Err(error) => Err(error.into()),
@@ -274,11 +278,9 @@ impl IdentityStore for KeyringStore {
         {
             use security_framework::{
                 access_control::{ProtectionMode, SecAccessControl},
-                passwords::{AccessControlOptions, PasswordOptions},
+                passwords::AccessControlOptions,
             };
-            let mut options =
-                PasswordOptions::new_generic_password(SERVICE, &format!("device:{device}"));
-            options.use_protected_keychain();
+            let mut options = mac_options(device);
             options.set_access_control(SecAccessControl::create_with_protection(
                 Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
                 AccessControlOptions::USER_PRESENCE.bits(),
@@ -292,12 +294,7 @@ impl IdentityStore for KeyringStore {
     fn delete(&self, device: DeviceId) -> Result<(), IdentityError> {
         #[cfg(target_os = "macos")]
         {
-            let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
-                SERVICE,
-                &format!("device:{device}"),
-            );
-            options.use_protected_keychain();
-            security_framework::passwords::delete_generic_password_options(options)?;
+            security_framework::passwords::delete_generic_password_options(mac_options(device))?;
         }
         #[cfg(not(target_os = "macos"))]
         keyring::Entry::new(SERVICE, &format!("device:{device}"))?.delete_credential()?;

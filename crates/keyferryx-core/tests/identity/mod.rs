@@ -2,6 +2,50 @@ use super::*;
 use age::secrecy::ExposeSecret;
 
 #[test]
+fn acl_strength_is_default_when_binary_scoped_creation_fails() {
+    // Given
+    let fallback_called = std::cell::Cell::new(false);
+    // When
+    let result = create_with_acl_fallback(
+        || Err(IdentityError::InvalidSecret),
+        || {
+            fallback_called.set(true);
+            Ok(())
+        },
+    );
+    // Then
+    assert_eq!(result.unwrap(), AclStrength::Default);
+    assert!(fallback_called.get());
+}
+
+#[test]
+fn acl_strength_is_binary_scoped_when_creation_succeeds() {
+    // Given
+    let fallback_called = std::cell::Cell::new(false);
+    // When
+    let result = create_with_acl_fallback(
+        || Ok(()),
+        || {
+            fallback_called.set(true);
+            Err(IdentityError::InvalidSecret)
+        },
+    );
+    // Then
+    assert_eq!(result.unwrap(), AclStrength::BinaryScoped);
+    assert!(!fallback_called.get());
+}
+
+#[test]
+fn creation_returns_storage_error_when_both_acl_paths_fail() {
+    // Given
+    let failure = || Err(IdentityError::InvalidSecret);
+    // When
+    let result = create_with_acl_fallback(failure, failure);
+    // Then
+    assert!(matches!(result, Err(IdentityError::InvalidSecret)));
+}
+
+#[test]
 fn memory_roundtrip_preserves_public_keys_when_loaded_again() {
     // Given
     let store = MemoryStore::default();

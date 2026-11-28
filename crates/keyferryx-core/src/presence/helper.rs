@@ -32,8 +32,7 @@ impl Presence for HelperPresence {
                 .map_err(|error| PresenceError::Unavailable(error.to_string()))?,
         };
         let mut random = [0_u8; 32];
-        getrandom::fill(&mut random)
-            .map_err(|error| PresenceError::Failed(error.to_string()))?;
+        getrandom::fill(&mut random).map_err(|error| PresenceError::Failed(error.to_string()))?;
         let nonce: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut command = Command::new(executable);
         command

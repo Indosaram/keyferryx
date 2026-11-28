@@ -11,7 +11,9 @@ pub(super) fn confirm(reason: &str, timeout: Duration) -> Result<PresenceMethod,
         let started = Instant::now();
         let availability = UserConsentVerifier::CheckAvailabilityAsync()
             .map_err(|error| PresenceError::Unavailable(error.to_string()))?;
-        let available = match tokio::time::timeout(timeout, availability.clone().into_future()).await {
+        let available = match tokio::time::timeout(timeout, availability.clone().into_future())
+            .await
+        {
             Ok(result) => result.map_err(|error| PresenceError::Unavailable(error.to_string()))?,
             Err(_) => {
                 availability
@@ -34,7 +36,8 @@ pub(super) fn confirm(reason: &str, timeout: Duration) -> Result<PresenceMethod,
             .ok_or(PresenceError::Timeout)?;
         let verification = UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(reason))
             .map_err(|error| PresenceError::Failed(error.to_string()))?;
-        let result = match tokio::time::timeout(remaining, verification.clone().into_future()).await {
+        let result = match tokio::time::timeout(remaining, verification.clone().into_future()).await
+        {
             Ok(result) => result.map_err(|error| PresenceError::Failed(error.to_string()))?,
             Err(_) => {
                 verification
@@ -50,9 +53,9 @@ pub(super) fn confirm(reason: &str, timeout: Duration) -> Result<PresenceMethod,
             UserConsentVerificationResult::DeviceNotPresent
             | UserConsentVerificationResult::NotConfiguredForUser
             | UserConsentVerificationResult::DisabledByPolicy
-            | UserConsentVerificationResult::DeviceBusy => Err(PresenceError::Unavailable(format!(
-                "Windows Hello cannot verify: {result:?}"
-            ))),
+            | UserConsentVerificationResult::DeviceBusy => Err(PresenceError::Unavailable(
+                format!("Windows Hello cannot verify: {result:?}"),
+            )),
             unknown => Err(PresenceError::Failed(format!(
                 "unknown Windows Hello result: {unknown:?}"
             ))),

@@ -20,7 +20,10 @@ fn helper_timeout_is_one_nonce_bound_json_line() {
     // Then
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stderr.is_empty());
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), "{\"nonce\":\"test-child-nonce\",\"result\":\"timeout\",\"method\":null,\"detail\":null}\n");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "{\"nonce\":\"test-child-nonce\",\"result\":\"timeout\",\"method\":null,\"detail\":null}\n"
+    );
 }
 
 #[test]
@@ -30,7 +33,15 @@ fn helper_rejects_invalid_options_without_prompting() {
         vec!["presence-helper", "--reason", "test", "--timeout", "NaN"],
         vec!["presence-helper", "--reason", "test", "--timeout", "-1"],
         vec!["presence-helper", "--reason", "test"],
-        vec!["presence-helper", "--reason", "test", "--timeout", "0", "--timeout", "1"],
+        vec![
+            "presence-helper",
+            "--reason",
+            "test",
+            "--timeout",
+            "0",
+            "--timeout",
+            "1",
+        ],
     ];
     for args in cases {
         // When
@@ -53,7 +64,9 @@ fn helper_refuses_to_prompt_without_parent_nonce() {
     let output = command.output().unwrap();
     // Then
     assert_eq!(output.status.code(), Some(4));
-    assert!(String::from_utf8(output.stdout).unwrap().contains("\"result\":\"failed\""));
+    assert!(String::from_utf8(output.stdout)
+        .unwrap()
+        .contains("\"result\":\"failed\""));
 }
 
 #[test]

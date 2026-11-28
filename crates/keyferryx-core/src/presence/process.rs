@@ -74,7 +74,9 @@ async fn read_bounded(reader: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>
     let mut bytes = Vec::new();
     reader.take(MAX_OUTPUT + 1).read_to_end(&mut bytes).await?;
     if u64::try_from(bytes.len()).is_ok_and(|length| length > MAX_OUTPUT) {
-        return Err(std::io::Error::other("presence child output limit exceeded"));
+        return Err(std::io::Error::other(
+            "presence child output limit exceeded",
+        ));
     }
     Ok(bytes)
 }

@@ -1,8 +1,8 @@
-use std::env;
-use std::process::ExitCode;
-use std::io::Write;
-use std::time::Duration;
 use keyferryx_core::presence::{encode_helper_result, OsPresence, Presence, PresenceError};
+use std::env;
+use std::io::Write;
+use std::process::ExitCode;
+use std::time::Duration;
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -13,7 +13,9 @@ fn main() -> ExitCode {
         }
         [command, rest @ ..] if command == "presence-helper" => presence_helper(rest),
         _ => {
-            eprintln!("usage: keyferryx --version | presence-helper --reason <text> --timeout <secs>");
+            eprintln!(
+                "usage: keyferryx --version | presence-helper --reason <text> --timeout <secs>"
+            );
             ExitCode::from(2)
         }
     }
@@ -48,18 +50,31 @@ fn helper_arguments(args: &[String]) -> Result<(&str, Duration), PresenceError> 
     let mut timeout = None;
     let mut arguments = args.iter();
     while let Some(flag) = arguments.next() {
-        let value = arguments.next().ok_or_else(|| PresenceError::Failed("missing option value".into()))?;
+        let value = arguments
+            .next()
+            .ok_or_else(|| PresenceError::Failed("missing option value".into()))?;
         match flag.as_str() {
             "--reason" if reason.is_none() => reason = Some(value.as_str()),
             "--timeout" if timeout.is_none() => {
-                let seconds = value.parse::<f64>().map_err(|error| PresenceError::Failed(error.to_string()))?;
-                timeout = Some(Duration::try_from_secs_f64(seconds).map_err(|error| PresenceError::Failed(error.to_string()))?);
+                let seconds = value
+                    .parse::<f64>()
+                    .map_err(|error| PresenceError::Failed(error.to_string()))?;
+                timeout = Some(
+                    Duration::try_from_secs_f64(seconds)
+                        .map_err(|error| PresenceError::Failed(error.to_string()))?,
+                );
             }
-            _ => return Err(PresenceError::Failed("unknown or duplicate helper option".into())),
+            _ => {
+                return Err(PresenceError::Failed(
+                    "unknown or duplicate helper option".into(),
+                ))
+            }
         }
     }
     match (reason, timeout) {
         (Some(reason), Some(timeout)) if !reason.trim().is_empty() => Ok((reason, timeout)),
-        _ => Err(PresenceError::Failed("reason and timeout are required".into())),
+        _ => Err(PresenceError::Failed(
+            "reason and timeout are required".into(),
+        )),
     }
 }

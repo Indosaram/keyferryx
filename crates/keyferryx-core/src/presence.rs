@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 mod helper;
-mod process;
-mod protocol;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod process;
+mod protocol;
 #[cfg(target_os = "windows")]
 mod windows;
 

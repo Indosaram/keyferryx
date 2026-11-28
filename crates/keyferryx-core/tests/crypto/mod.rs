@@ -13,7 +13,9 @@ fn roundtrip_decrypts_for_both_recipients_when_two_are_named() {
     // Then
     assert_eq!(decrypt(&ciphertext, &first).unwrap().as_slice(), plaintext);
     assert_eq!(decrypt(&ciphertext, &second).unwrap().as_slice(), plaintext);
-    assert!(!ciphertext.windows(plaintext.len()).any(|part| part == plaintext));
+    assert!(!ciphertext
+        .windows(plaintext.len())
+        .any(|part| part == plaintext));
 }
 
 #[test]

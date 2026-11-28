@@ -102,7 +102,10 @@ impl Identity {
 ///
 /// # Errors
 /// Returns storage errors or `InvalidSecret` for a malformed/mismatched item.
-pub fn load_for_broker(store: &dyn IdentityStore, device: DeviceId) -> Result<Identity, IdentityError> {
+pub fn load_for_broker(
+    store: &dyn IdentityStore,
+    device: DeviceId,
+) -> Result<Identity, IdentityError> {
     match store.load(device)? {
         Some(secret) => {
             let mut fields = secret.0.splitn(3, |byte| *byte == b'\n');
@@ -119,13 +122,20 @@ pub fn load_for_broker(store: &dyn IdentityStore, device: DeviceId) -> Result<Id
             }
             Ok(Identity {
                 device,
-                age: std::str::from_utf8(age).map_err(|_| IdentityError::InvalidSecret)?.parse().map_err(|_| IdentityError::InvalidSecret)?,
+                age: std::str::from_utf8(age)
+                    .map_err(|_| IdentityError::InvalidSecret)?
+                    .parse()
+                    .map_err(|_| IdentityError::InvalidSecret)?,
                 signing: SigningKey::from_bytes(&bytes),
             })
         }
         None => {
             use std::io::Write;
-            let identity = Identity { device, age: age::x25519::Identity::generate(), signing: SigningKey::generate(&mut rand_core::OsRng) };
+            let identity = Identity {
+                device,
+                age: age::x25519::Identity::generate(),
+                signing: SigningKey::generate(&mut rand_core::OsRng),
+            };
             let mut serialized = Zeroizing::new(Vec::new());
             writeln!(serialized, "{device}")?;
             let seed = Zeroizing::new(identity.signing.to_bytes());
@@ -150,7 +160,11 @@ impl fmt::Debug for MemoryStore {
 }
 impl IdentityStore for MemoryStore {
     fn load(&self, device: DeviceId) -> Result<Option<Secret>, IdentityError> {
-        Ok(self.0.borrow().get(&device).map(|secret| Secret(secret.0.clone())))
+        Ok(self
+            .0
+            .borrow()
+            .get(&device)
+            .map(|secret| Secret(secret.0.clone())))
     }
     fn store(&self, device: DeviceId, secret: &Secret) -> Result<(), IdentityError> {
         self.0.borrow_mut().insert(device, Secret(secret.0.clone()));
@@ -170,11 +184,18 @@ impl FileStore {
     /// # Errors
     /// Refuses non-Linux platforms or absent explicit opt-in.
     pub fn new(home: &std::path::Path) -> Result<Self, IdentityError> {
-        if !cfg!(target_os = "linux") || std::env::var_os("KEYFERRYX_ALLOW_FILE_IDENTITY").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        if !cfg!(target_os = "linux")
+            || std::env::var_os("KEYFERRYX_ALLOW_FILE_IDENTITY").as_deref()
+                != Some(std::ffi::OsStr::new("1"))
+        {
             return Err(IdentityError::FileFallbackDisabled);
         }
-        eprintln!("WARNING: file identity fallback stores device keys without OS keystore protection");
-        Ok(Self { path: home.join("identity.age") })
+        eprintln!(
+            "WARNING: file identity fallback stores device keys without OS keystore protection"
+        );
+        Ok(Self {
+            path: home.join("identity.age"),
+        })
     }
 }
 impl IdentityStore for FileStore {
@@ -228,7 +249,10 @@ impl IdentityStore for KeyringStore {
     fn load(&self, device: DeviceId) -> Result<Option<Secret>, IdentityError> {
         #[cfg(target_os = "macos")]
         {
-            let mut options = security_framework::passwords::PasswordOptions::new_generic_password(SERVICE, &format!("device:{device}"));
+            let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
+                SERVICE,
+                &format!("device:{device}"),
+            );
             options.use_protected_keychain();
             match security_framework::passwords::generic_password(options) {
                 Ok(bytes) => Ok(Some(Secret(Zeroizing::new(bytes)))),
@@ -248,10 +272,17 @@ impl IdentityStore for KeyringStore {
     fn store(&self, device: DeviceId, secret: &Secret) -> Result<(), IdentityError> {
         #[cfg(target_os = "macos")]
         {
-            use security_framework::{access_control::{ProtectionMode, SecAccessControl}, passwords::{AccessControlOptions, PasswordOptions}};
-            let mut options = PasswordOptions::new_generic_password(SERVICE, &format!("device:{device}"));
+            use security_framework::{
+                access_control::{ProtectionMode, SecAccessControl},
+                passwords::{AccessControlOptions, PasswordOptions},
+            };
+            let mut options =
+                PasswordOptions::new_generic_password(SERVICE, &format!("device:{device}"));
             options.use_protected_keychain();
-            options.set_access_control(SecAccessControl::create_with_protection(Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly), AccessControlOptions::USER_PRESENCE.bits())?);
+            options.set_access_control(SecAccessControl::create_with_protection(
+                Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
+                AccessControlOptions::USER_PRESENCE.bits(),
+            )?);
             security_framework::passwords::set_generic_password_options(&secret.0, options)?;
         }
         #[cfg(not(target_os = "macos"))]
@@ -261,7 +292,10 @@ impl IdentityStore for KeyringStore {
     fn delete(&self, device: DeviceId) -> Result<(), IdentityError> {
         #[cfg(target_os = "macos")]
         {
-            let mut options = security_framework::passwords::PasswordOptions::new_generic_password(SERVICE, &format!("device:{device}"));
+            let mut options = security_framework::passwords::PasswordOptions::new_generic_password(
+                SERVICE,
+                &format!("device:{device}"),
+            );
             options.use_protected_keychain();
             security_framework::passwords::delete_generic_password_options(options)?;
         }

@@ -8,7 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", identity.recipient());
     } else {
         // A stable public UUID supplied by the broker is required for reloads.
-        let device: DeviceId = argument.ok_or("usage: identity_roundtrip <device-uuid> | --memory")?.parse()?;
+        let device: DeviceId = argument
+            .ok_or("usage: identity_roundtrip <device-uuid> | --memory")?
+            .parse()?;
         let identity = load_for_broker(&KeyringStore, device)?;
         println!("{}", identity.recipient());
     }

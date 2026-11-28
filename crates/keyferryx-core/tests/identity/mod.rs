@@ -10,7 +10,10 @@ fn memory_roundtrip_preserves_public_keys_when_loaded_again() {
     // When
     let restored = load_for_broker(&store, device).unwrap();
     // Then
-    assert_eq!(original.recipient().to_string(), restored.recipient().to_string());
+    assert_eq!(
+        original.recipient().to_string(),
+        restored.recipient().to_string()
+    );
     assert_eq!(original.verifying_key(), restored.verifying_key());
     assert_eq!(restored.device_id(), device);
 }
@@ -22,9 +25,13 @@ fn debug_redacts_keys_when_identity_and_store_are_formatted() {
     let identity = load_for_broker(&store, DeviceId::new()).unwrap();
     let age_secret = identity.age.to_string();
     let signing_secret = identity.signing.to_bytes();
-    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, signing_secret);
+    let encoded =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, signing_secret);
     // When
-    let output = format!("{identity:?} {store:?} {:?}", store.load(identity.device_id()).unwrap());
+    let output = format!(
+        "{identity:?} {store:?} {:?}",
+        store.load(identity.device_id()).unwrap()
+    );
     // Then
     assert!(output.contains("[REDACTED]"));
     assert!(!output.contains(age_secret.expose_secret()));
@@ -73,9 +80,15 @@ fn file_roundtrip_preserves_identity_when_permissions_are_private() {
     // When
     let restored = load_for_broker(&store, device).unwrap();
     // Then
-    assert_eq!(original.recipient().to_string(), restored.recipient().to_string());
+    assert_eq!(
+        original.recipient().to_string(),
+        restored.recipient().to_string()
+    );
     assert_eq!(original.verifying_key(), restored.verifying_key());
-    assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 #[test]
@@ -83,7 +96,9 @@ fn load_rejects_identity_when_serialized_secret_is_malformed() {
     // Given
     let store = MemoryStore::default();
     let device = DeviceId::new();
-    store.store(device, &Secret(Zeroizing::new(b"invalid".to_vec()))).unwrap();
+    store
+        .store(device, &Secret(Zeroizing::new(b"invalid".to_vec())))
+        .unwrap();
     // When
     let result = load_for_broker(&store, device);
     // Then

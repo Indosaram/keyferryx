@@ -23,11 +23,18 @@ pub fn encrypt(
     recipients: &[age::x25519::Recipient],
 ) -> Result<Vec<u8>, CryptoError> {
     let encryptor = age::Encryptor::with_recipients(
-        recipients.iter().map(|recipient| -> &dyn age::Recipient { recipient }),
-    ).map_err(|_| CryptoError::Encrypt)?;
+        recipients
+            .iter()
+            .map(|recipient| -> &dyn age::Recipient { recipient }),
+    )
+    .map_err(|_| CryptoError::Encrypt)?;
     let mut ciphertext = Vec::new();
-    let mut writer = encryptor.wrap_output(&mut ciphertext).map_err(|_| CryptoError::Encrypt)?;
-    writer.write_all(plaintext).map_err(|_| CryptoError::Encrypt)?;
+    let mut writer = encryptor
+        .wrap_output(&mut ciphertext)
+        .map_err(|_| CryptoError::Encrypt)?;
+    writer
+        .write_all(plaintext)
+        .map_err(|_| CryptoError::Encrypt)?;
     writer.finish().map_err(|_| CryptoError::Encrypt)?;
     Ok(ciphertext)
 }
@@ -38,9 +45,13 @@ pub fn encrypt(
 /// Returns `Decrypt` for malformed, tampered, or non-recipient ciphertext.
 pub fn decrypt(ciphertext: &[u8], identity: &Identity) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     let decryptor = age::Decryptor::new(ciphertext).map_err(|_| CryptoError::Decrypt)?;
-    let mut reader = decryptor.decrypt(std::iter::once(&identity.age as &dyn age::Identity)).map_err(|_| CryptoError::Decrypt)?;
+    let mut reader = decryptor
+        .decrypt(std::iter::once(&identity.age as &dyn age::Identity))
+        .map_err(|_| CryptoError::Decrypt)?;
     let mut plaintext = Zeroizing::new(Vec::new());
-    reader.read_to_end(&mut plaintext).map_err(|_| CryptoError::Decrypt)?;
+    reader
+        .read_to_end(&mut plaintext)
+        .map_err(|_| CryptoError::Decrypt)?;
     Ok(plaintext)
 }
 

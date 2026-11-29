@@ -3,19 +3,18 @@
 //! Each test starts its own broker in a private temp home with scripted
 //! presence; no test touches this Mac's keychain or a shared tmp path.
 
-use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
 use assert_cmd::Command;
-use keyferryx::cli::{ClientTransport, Error, Surface};
+use keyferryx::cli::{socket_path, ClientTransport, Error, Surface};
 use keyferryx_core::identity::{DeviceId, FileStore};
 use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
+use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{Broker, BrokerConfig};
 use keyferryx_core::store::{ItemId, ItemKind};
-use keyferryx_core::service::owner::ItemInput;
 use predicates::prelude::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -114,9 +113,9 @@ fn spawn_surface(
     shutdown: watch::Receiver<bool>,
 ) {
     let path: PathBuf = if agent {
-        crate::keyferryx::cli::socket_path(&broker.home(), Surface::Agent)
+        socket_path(&broker.home(), Surface::Agent)
     } else {
-        crate::keyferryx::cli::socket_path(&broker.home(), Surface::Owner)
+        socket_path(&broker.home(), Surface::Owner)
     };
     tasks.spawn(async move {
         let _ = std::fs::remove_file(&path);
@@ -215,7 +214,7 @@ async fn add_from_stdin_never_leaks_secret_into_list() {
 #[test]
 fn argv_secret_flag_is_refused_with_usage_status() {
     // Given
-    let command = Command::cargo_bin("keyferryx").expect("cli binary");
+    let mut command = Command::cargo_bin("keyferryx").expect("cli binary");
     // When
     let assert = command
         .args(["add", "api_key", "--title", "t", "--secret", "x"])
@@ -332,7 +331,6 @@ async fn manifest_declares_secret_free_add_and_required_commands() {
     }
 }
 
-#[tokio::test]
 #[test]
 fn client_calls_only_the_selected_surface() {
     // Given

@@ -83,9 +83,7 @@ impl Error {
             "BROKER_ERROR" | "BAD_REQUEST" if is_unavailable_message(message) => {
                 Self::Unavailable(message.to_owned())
             }
-            "BAD_REQUEST" | "INVALID_ARGS" | "INVALID_REQUEST" => {
-                Self::Usage(message.to_owned())
-            }
+            "BAD_REQUEST" | "INVALID_ARGS" | "INVALID_REQUEST" => Self::Usage(message.to_owned()),
             _ => Self::Broker(format!("{code}: {message}")),
         }
     }

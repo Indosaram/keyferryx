@@ -151,14 +151,20 @@ fn mcp_is_a_stub_with_exit_four() {
 #[test]
 fn d2_validation_codes_exit_two() {
     for code in ["BAD_REQUEST", "INVALID_ARGS", "INVALID_REQUEST"] {
-        assert_eq!(Error::from_code(code, "invalid").exit_code(), ExitCode::from(2));
+        assert_eq!(
+            Error::from_code(code, "invalid").exit_code(),
+            ExitCode::from(2)
+        );
     }
 }
 
 #[test]
 fn tcp_transport_sends_hello_before_every_non_hello_request() {
     let source = include_str!("../src/cli/transport.rs");
-    assert!(source.contains("TcpStream::connect"), "missing TCP transport");
+    assert!(
+        source.contains("TcpStream::connect"),
+        "missing TCP transport"
+    );
     assert!(
         source.contains("exchange_line(&mut stream, &serde_json::to_string(&hello)?)"),
         "TCP connection does not send hello first"

@@ -228,9 +228,52 @@ impl LeasePurpose {
     }
 }
 
+/// Inputs for one signed lease, grouped to keep constructors small.
+#[derive(Clone, Debug)]
+pub struct LeaseInput {
+    /// Unique lease identifier.
+    pub lease_id: Uuid,
+    /// Item whose value the broker may use.
+    pub item_id: Uuid,
+    /// Principal the lease was issued to.
+    pub principal: String,
+    /// Machine allowed to use the lease.
+    pub machine_id: String,
+    /// Authorized operation and its pinned inputs.
+    pub purpose: Purpose,
+    /// Issuance time, in whole Unix seconds.
+    pub issued_at: i64,
+    /// Expiry time, in whole Unix seconds.
+    pub expires_at: i64,
+    /// Maximum successful uses.
+    pub max_uses: u32,
+    /// Random token nonce, preventing payload reuse.
+    pub nonce: [u8; 16],
+}
+
+impl Lease {
+    /// Builds a lease after checking its TTL.
+    ///
+    /// # Errors
+    /// Returns [`LeaseError::InvalidTtl`] for a zero or overlong window.
+    pub fn new(input: LeaseInput) -> Result<Self, LeaseError> {
+        Self::validate_ttl(input.expires_at.saturating_sub(input.issued_at))?;
+        Ok(Self {
+            lease_id: input.lease_id,
+            item_id: input.item_id,
+            principal: input.principal,
+            machine_id: input.machine_id,
+            purpose: input.purpose,
+            issued_at: input.issued_at,
+            expires_at: input.expires_at,
+            max_uses: input.max_uses,
+            nonce: input.nonce,
+        })
+    }
+}
+
 /// Signed lease metadata. This is the entire token payload.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct Lease {
     /// Unique lease identifier.
     pub lease_id: Uuid,

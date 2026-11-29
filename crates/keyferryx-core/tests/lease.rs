@@ -3,13 +3,12 @@
 use std::{collections::HashMap, fs, path::Path};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use ed25519_dalek::Signer;
 use keyferryx_core::{
     identity::{load_for_broker, DeviceId, Identity, MemoryStore},
     lease::{
         hash_executable, is_interpreter, render_argv, revoke_all, revoke_item, revoke_lease,
-        revoke_principal, verify, ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError,
-        LeasePurpose, LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
+        issue, revoke_principal, verify, ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError,
+        LeaseInput, LeasePurpose, LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
     },
 };
 use uuid::Uuid;
@@ -24,12 +23,6 @@ fn item_id() -> Uuid {
     Uuid::new_v4()
 }
 
-fn sign(identity: &Identity, lease: &Lease) -> String {
-    let payload = URL_SAFE_NO_PAD.encode(postcard::to_allocvec(lease).unwrap());
-    let signature = URL_SAFE_NO_PAD.encode(identity.sign(payload.as_bytes()).to_bytes());
-    format!("{payload}.{signature}")
-}
-
 fn fixture(
     identity: &Identity,
     home: &Path,
@@ -37,7 +30,7 @@ fn fixture(
     max_uses: u32,
     ttl: i64,
 ) -> (Lease, LeaseStateStore<'_>, String) {
-    let lease = Lease {
+    let lease = Lease::new(LeaseInput {
         lease_id: Uuid::new_v4(),
         item_id: item_id(),
         principal: principal.to_owned(),
@@ -49,8 +42,9 @@ fn fixture(
         expires_at: NOW + ttl,
         max_uses,
         nonce: [7; 16],
-    };
-    let token = sign(identity, &lease);
+    })
+    .unwrap();
+    let token = issue(identity, &lease).unwrap();
     let store = LeaseStateStore::open(home, identity).unwrap();
     (lease, store, token)
 }
@@ -167,7 +161,7 @@ fn revocations_by_id_principal_item_and_all_block_verification() {
         Err(LeaseError::Revoked)
     ));
     let mut reopened = LeaseStateStore::open(home.path(), &identity).unwrap();
-    assert!(reopened.is_revoked(all_lease.lease_id));
+    assert!(reopened.is_revoked(&all_lease.lease_id));
 }
 
 #[test]

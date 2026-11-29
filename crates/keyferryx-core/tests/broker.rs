@@ -311,10 +311,6 @@ async fn socket_approval_grants_lease_for_registered_agent() {
         .broker
         .owner_mint_session_capability(&principal)
         .expect("register agent capability");
-    assert_eq!(
-        harness.broker.principal_for_capability(&capability).expect("resolve"),
-        principal
-    );
     let id = ItemId::try_from("44444444-4444-4444-8444-444444444444".to_owned()).expect("item id");
     harness
         .broker

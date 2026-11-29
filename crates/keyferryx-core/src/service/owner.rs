@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use tokio::io::BufReader;
+use tokio::io::{AsyncWriteExt, BufReader};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -757,10 +757,4 @@ async fn write_reply<W: AsyncWriteExt + Unpin>(
     writer.write_all(&bytes).await?;
     writer.flush().await?;
     Ok(())
-}
-
-/// Public metadata accessor used by tests.
-#[must_use]
-pub fn approvals_metadata(approvals: &[ApprovalInfo]) -> Vec<ApprovalInfo> {
-    approvals.to_vec()
 }

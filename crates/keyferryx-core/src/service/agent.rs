@@ -1,20 +1,18 @@
 //! Agent surface dispatch. Every owner-only method is rejected here.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tokio::io::BufReader;
+use tokio::io::{AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
 use crate::audit::Event;
 use crate::lease::{revoke_lease, revoke_principal, Purpose};
 use crate::policy::PolicyDecision;
-use crate::store::ItemId;
 
 use super::broker::{
-    from_approval_info, is_forbidden_agent_method, parse_item_id, parse_purpose, presence_error_code,
-    Broker, BrokerError, PendingApproval,
+    is_forbidden_agent_method, parse_item_id, parse_purpose, presence_error_code, Broker,
+    BrokerError,
 };
 use super::protocol::{
     ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseStatus, Principal, Reply,
@@ -421,18 +419,15 @@ fn error_code(error: &BrokerError) -> &'static str {
     }
 }
 
-async fn write_reply<W: AsyncWriteExt + Unpin>(writer: &mut W, reply: Reply) -> Result<(), BrokerError> {
+async fn write_reply<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    reply: Reply,
+) -> Result<(), BrokerError> {
     let mut bytes = serde_json::to_vec(&reply)?;
     bytes.push(b'\n');
     writer.write_all(&bytes).await?;
     writer.flush().await?;
     Ok(())
-}
-
-/// Metadata-only list of pending approvals for tests and owner clients.
-#[must_use]
-pub fn approvals_metadata(approvals: &BTreeMap<Uuid, super::broker::PendingApproval>) -> Vec<ApprovalInfo> {
-    approvals.values().map(|entry| entry.info.clone()).collect()
 }
 
 /// Completes an approval from the owner surface.
@@ -448,13 +443,5 @@ pub(crate) fn resolve_approval(
         }
         None => Err(BrokerError::BadRequest("unknown approval".to_owned())),
     }
-}
-
-pub(crate) fn approval_context(pending: &PendingApproval) -> Option<super::broker::LeaseContext> {
-    pending.context.clone()
-}
-
-pub(crate) fn approval_item(pending: &PendingApproval) -> Option<ItemId> {
-    from_approval_info(&pending.info)
 }
 

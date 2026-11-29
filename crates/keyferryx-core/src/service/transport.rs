@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, BufReader};
+#[cfg(not(unix))]
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -83,6 +84,7 @@ pub async fn read_frame<R: tokio::io::AsyncReadExt + Unpin>(
 ///
 /// # Errors
 /// Returns a timeout, size or transport error.
+#[cfg(not(unix))]
 pub async fn read_tcp_frame(stream: &mut TcpStream, max_bytes: usize) -> io::Result<String> {
     let mut reader = BufReader::new(stream);
     read_frame(&mut reader, max_bytes).await
@@ -90,7 +92,9 @@ pub async fn read_tcp_frame(stream: &mut TcpStream, max_bytes: usize) -> io::Res
 
 /// One accepted socket plus the surface-specific dispatch target it belongs to.
 pub enum Accepted {
+    #[cfg(unix)]
     Agent(tokio::net::UnixStream),
+    #[cfg(unix)]
     Owner(tokio::net::UnixStream),
     #[cfg(not(unix))]
     AgentTcp(tokio::net::TcpStream),
@@ -204,6 +208,7 @@ pub fn unix_owner(home: &Path) -> io::Result<UnixEndpoint> {
 }
 
 /// Loopback TCP endpoint used on non-Unix hosts.
+#[cfg(not(unix))]
 #[derive(Clone, Debug)]
 pub struct TcpEndpoint {
     port: u16,
@@ -211,6 +216,7 @@ pub struct TcpEndpoint {
     agent: bool,
 }
 
+#[cfg(not(unix))]
 impl TcpEndpoint {
     const fn new(port: u16, token: String, agent: bool) -> Self {
         Self { port, token, agent }
@@ -237,6 +243,7 @@ impl TcpEndpoint {
     }
 }
 
+#[cfg(not(unix))]
 impl Endpoint for TcpEndpoint {
     fn name(&self) -> &'static str {
         if self.agent { "agent-tcp" } else { "owner-tcp" }

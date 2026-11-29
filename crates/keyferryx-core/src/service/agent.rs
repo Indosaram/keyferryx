@@ -15,8 +15,8 @@ use super::broker::{
     BrokerError,
 };
 use super::protocol::{
-    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseStatus, Principal, Reply,
-    Status,
+    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseStatus, Principal,
+    Reply, Status,
 };
 use super::transport::read_frame;
 #[cfg(not(unix))]
@@ -93,7 +93,9 @@ async fn hello(
     let token = params.get("transport_token").and_then(Value::as_str);
     if let Some(expected) = transport_token {
         if token != Some(expected) {
-            return Err(BrokerError::BadRequest("transport token required".to_owned()));
+            return Err(BrokerError::BadRequest(
+                "transport token required".to_owned(),
+            ));
         }
     }
     *principal = match capability {
@@ -300,14 +302,7 @@ async fn revoke_own(
     };
     let epoch = leases.state_epoch();
     crate::lease::sync_epoch_anchor(&mut store, epoch)?;
-    broker.record(
-        Event::Revoked,
-        principal.as_str(),
-        None,
-        None,
-        None,
-        None,
-    )?;
+    broker.record(Event::Revoked, principal.as_str(), None, None, None, None)?;
     Ok(json!({ "revoked": revoked }))
 }
 
@@ -348,7 +343,13 @@ pub async fn serve_tcp(
     let mut principal = Principal::Anonymous;
     loop {
         let line = read_tcp_frame(&mut stream, 1_048_576).await?;
-        let reply = handle_line(&broker, &mut principal, &line, Some(expected_token.as_str())).await;
+        let reply = handle_line(
+            &broker,
+            &mut principal,
+            &line,
+            Some(expected_token.as_str()),
+        )
+        .await;
         let bytes = serde_json::to_vec(&reply)?;
         stream.write_all(&bytes).await?;
         stream.write_all(b"\n").await?;
@@ -444,4 +445,3 @@ pub(crate) fn resolve_approval(
         None => Err(BrokerError::BadRequest("unknown approval".to_owned())),
     }
 }
-

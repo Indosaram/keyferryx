@@ -20,7 +20,8 @@ fn accepting() -> Arc<ScriptedPresence> {
 fn denying() -> Arc<ScriptedPresence> {
     Arc::new(ScriptedPresence::new(std::iter::repeat_with(|| {
         Err(PresenceError::Denied)
-    })))
+    })
+    .take(64)))
 }
 
 struct Harness {
@@ -151,7 +152,8 @@ async fn owner_reveal_requires_presence_and_returns_secret() {
     assert_eq!(revealed.as_str(), "s3cr3t");
 
     let denied = Harness::with_presence(denying());
-    let other = ItemId::try_from("22222222-2222-4222-8222-222222222222".to_owned()).expect("item id");
+    let other =
+        ItemId::try_from("22222222-2222-4222-8222-222222222222".to_owned()).expect("item id");
     denied
         .broker
         .owner_item_add(&ItemInput {
@@ -223,6 +225,10 @@ async fn lease_revocation_is_immediate() {
 
 #[test]
 fn socket_helpers_use_same_process_uid() {
-    assert!(keyferryx_core::service::transport::verify_peer_uid(501, 501));
-    assert!(!keyferryx_core::service::transport::verify_peer_uid(501, 502));
+    assert!(keyferryx_core::service::transport::verify_peer_uid(
+        501, 501
+    ));
+    assert!(!keyferryx_core::service::transport::verify_peer_uid(
+        501, 502
+    ));
 }

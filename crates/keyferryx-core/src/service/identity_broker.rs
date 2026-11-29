@@ -13,9 +13,7 @@ const DEVICE_ID_FILE: &str = "device.id";
 /// Returns identity or filesystem errors when no usable store can be opened.
 pub fn identity_store(home: &Path) -> Result<Arc<dyn IdentityStore>, IdentityError> {
     let keyring: Arc<dyn IdentityStore> = Arc::new(KeyringStore);
-    if cfg!(target_os = "linux")
-        || std::env::var_os("KEYFERRYX_ALLOW_FILE_IDENTITY").is_some()
-    {
+    if cfg!(target_os = "linux") || std::env::var_os("KEYFERRYX_ALLOW_FILE_IDENTITY").is_some() {
         match FileStore::new(home) {
             Ok(file) => Ok(Arc::new(file)),
             Err(error) => {
@@ -37,9 +35,10 @@ pub fn identity_store(home: &Path) -> Result<Arc<dyn IdentityStore>, IdentityErr
 pub fn device_id(home: &Path) -> Result<DeviceId, IdentityError> {
     let path = home.join(DEVICE_ID_FILE);
     match std::fs::read_to_string(&path) {
-        Ok(text) => text.trim().parse().map_err(|_| {
-            IdentityError::InvalidSecret
-        }),
+        Ok(text) => text
+            .trim()
+            .parse()
+            .map_err(|_| IdentityError::InvalidSecret),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let id = DeviceId::new();
             std::fs::write(path, id.to_string())?;
@@ -48,4 +47,3 @@ pub fn device_id(home: &Path) -> Result<DeviceId, IdentityError> {
         Err(error) => Err(IdentityError::Io(error)),
     }
 }
-

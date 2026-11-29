@@ -439,7 +439,10 @@ fn build_item(id: ItemId, input: &ItemInput) -> Item {
 ///
 /// # Errors
 /// Returns broker errors with stable wire codes.
-pub async fn dispatch_owner(broker: &Arc<Broker>, request: &Envelope) -> Result<Value, BrokerError> {
+pub async fn dispatch_owner(
+    broker: &Arc<Broker>,
+    request: &Envelope,
+) -> Result<Value, BrokerError> {
     let params = &request.params;
     match request.method.as_str() {
         "approvals.list" => Ok(serde_json::to_value(broker.owner_approvals_list()?)?),

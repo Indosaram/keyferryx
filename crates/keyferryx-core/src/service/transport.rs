@@ -72,10 +72,16 @@ pub async fn read_frame<R: tokio::io::AsyncReadExt + Unpin>(
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "frame timeout"))??;
     if read == 0 {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "peer disconnected"));
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "peer disconnected",
+        ));
     }
     if line.len() > max_bytes {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
     }
     Ok(line.trim_end().to_owned())
 }
@@ -107,9 +113,7 @@ pub trait Endpoint: Send + Sync {
     /// Name used in log lines.
     fn name(&self) -> &'static str;
     /// Waits for the next accepted connection.
-    fn accept(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>>;
+    fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>>;
     /// Serves a single accepted connection to completion.
     fn serve(
         &self,
@@ -154,7 +158,11 @@ fn remove_stale(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 impl Endpoint for UnixEndpoint {
     fn name(&self) -> &'static str {
-        if self.agent { "agent-unix" } else { "owner-unix" }
+        if self.agent {
+            "agent-unix"
+        } else {
+            "owner-unix"
+        }
     }
 
     fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>> {
@@ -246,7 +254,11 @@ impl TcpEndpoint {
 #[cfg(not(unix))]
 impl Endpoint for TcpEndpoint {
     fn name(&self) -> &'static str {
-        if self.agent { "agent-tcp" } else { "owner-tcp" }
+        if self.agent {
+            "agent-tcp"
+        } else {
+            "owner-tcp"
+        }
     }
 
     fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>> {

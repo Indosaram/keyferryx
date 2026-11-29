@@ -209,13 +209,14 @@ impl Broker {
     ///
     /// # Errors
     /// Returns [`BrokerError::Busy`] when another broker holds `broker.lock`.
-    pub fn start(config: BrokerConfig, presence: Arc<dyn Presence>) -> Result<Arc<Self>, BrokerError> {
+    pub fn start(
+        config: BrokerConfig,
+        presence: Arc<dyn Presence>,
+    ) -> Result<Arc<Self>, BrokerError> {
         let writer = WriterLock::acquire(&config.home)?;
         let writer_epoch = writer.epoch();
-        let identity = crate::identity::load_for_broker(
-            config.identity_store.as_ref(),
-            config.device_id,
-        )?;
+        let identity =
+            crate::identity::load_for_broker(config.identity_store.as_ref(), config.device_id)?;
         let mut store = Self::open_store(&config.home, &identity)?;
         let leases = open_anchored(&config.home, &identity, &store)?;
         sync_epoch_anchor(&mut store, leases.state_epoch())?;
@@ -260,9 +261,10 @@ impl Broker {
             let leases = open_anchored(&self.home, &self.identity, &store)?;
             sync_epoch_anchor(&mut store, leases.state_epoch())?;
         }
-        let guard = self.writer.lock().map_err(|_| {
-            BrokerError::Transport("writer lock mutex poisoned".to_owned())
-        })?;
+        let guard = self
+            .writer
+            .lock()
+            .map_err(|_| BrokerError::Transport("writer lock mutex poisoned".to_owned()))?;
         drop(guard.take());
         Ok(())
     }
@@ -328,7 +330,10 @@ impl Broker {
         Self::open_store(&self.home, &self.identity)
     }
 
-    pub(crate) fn lease_state(&self, store: &Store<'_>) -> Result<LeaseStateStore<'_>, BrokerError> {
+    pub(crate) fn lease_state(
+        &self,
+        store: &Store<'_>,
+    ) -> Result<LeaseStateStore<'_>, BrokerError> {
         Ok(open_anchored(&self.home, &self.identity, store)?)
     }
 
@@ -386,7 +391,10 @@ impl Broker {
         }
     }
 
-    pub(crate) fn save_capabilities(&self, capabilities: &CapabilityMap) -> Result<(), BrokerError> {
+    pub(crate) fn save_capabilities(
+        &self,
+        capabilities: &CapabilityMap,
+    ) -> Result<(), BrokerError> {
         let mut store = self.store()?;
         let bytes = serde_json::to_vec(capabilities)?;
         store.set_meta(crate::service::CAPABILITY_KEY, &bytes)?;
@@ -403,13 +411,20 @@ impl Broker {
             .unwrap_or_else(|| "anonymous".to_owned()))
     }
 
-    pub(crate) fn issue_lease(&self, context: &LeaseContext, ttl: Duration, max_uses: u32) -> Result<LeaseGrant, BrokerError> {
+    pub(crate) fn issue_lease(
+        &self,
+        context: &LeaseContext,
+        ttl: Duration,
+        max_uses: u32,
+    ) -> Result<LeaseGrant, BrokerError> {
         let issued_at = now_secs();
         let ttl_secs = i64::try_from(ttl.as_secs())
             .map_err(|_| BrokerError::BadRequest("TTL is too large".to_owned()))?;
         Lease::validate_ttl(ttl_secs)?;
         if max_uses == 0 {
-            return Err(BrokerError::BadRequest("max_uses must be positive".to_owned()));
+            return Err(BrokerError::BadRequest(
+                "max_uses must be positive".to_owned(),
+            ));
         }
         let expires_at = issued_at
             .checked_add(ttl_secs)
@@ -439,7 +454,10 @@ impl Broker {
             "expires_at": expires_at,
             "item_id": context.item_id.to_string(),
         });
-        store.set_meta(&format!("lease_meta:{}", lease.lease_id), &serde_json::to_vec(&meta)?)?;
+        store.set_meta(
+            &format!("lease_meta:{}", lease.lease_id),
+            &serde_json::to_vec(&meta)?,
+        )?;
         self.record(
             Event::LeaseIssued,
             &context.principal,
@@ -463,7 +481,12 @@ impl Broker {
         }
     }
 
-    pub(crate) fn evaluate(&self, principal: &str, item_id: &ItemId, purpose: &Purpose) -> Result<crate::policy::PolicyDecision, BrokerError> {
+    pub(crate) fn evaluate(
+        &self,
+        principal: &str,
+        item_id: &ItemId,
+        purpose: &Purpose,
+    ) -> Result<crate::policy::PolicyDecision, BrokerError> {
         let store = self.store()?;
         let item = store.get(item_id)?;
         let policy = self.policy_snapshot()?;
@@ -475,9 +498,7 @@ impl Broker {
                 ..
             }
         ) && match purpose {
-            Purpose::Exec { program_path, .. } => {
-                crate::lease::is_interpreter(program_path)
-            }
+            Purpose::Exec { program_path, .. } => crate::lease::is_interpreter(program_path),
             _ => false,
         };
         Ok(engine.evaluate(&PolicyRequest {
@@ -573,7 +594,9 @@ fn purpose_kind(purpose: &Purpose) -> &'static str {
 pub(crate) fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 fn random_fill(bytes: &mut [u8]) -> Result<(), BrokerError> {
@@ -581,8 +604,7 @@ fn random_fill(bytes: &mut [u8]) -> Result<(), BrokerError> {
 }
 
 fn audit_rotation_bytes() -> std::num::NonZeroU64 {
-    std::num::NonZeroU64::new(1024 * 1024)
-        .unwrap_or_else(|| std::num::NonZeroU64::MIN)
+    std::num::NonZeroU64::new(1024 * 1024).unwrap_or_else(|| std::num::NonZeroU64::MIN)
 }
 
 pub(crate) fn confirmation_method(method: PresenceMethod) -> &'static str {

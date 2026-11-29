@@ -101,6 +101,9 @@ impl Identity {
     pub fn sign(&self, message: &[u8]) -> ed25519_dalek::Signature {
         self.signing.sign(message)
     }
+    pub(crate) fn signing_key(&self) -> SigningKey {
+        self.signing.clone()
+    }
 }
 
 /// Loads or creates keys for the broker ONLY. CLI/MCP clients must use broker IPC.

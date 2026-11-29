@@ -1,5 +1,6 @@
 //! Core of keyferryx: encrypted store, leases, policy, audit, presence.
 
+pub mod audit;
 pub mod crypto;
 pub mod identity;
 pub mod store;

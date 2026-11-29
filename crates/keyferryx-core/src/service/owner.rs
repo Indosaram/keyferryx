@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::{Event, VerifySummary};
 use crate::identity::DeviceId;
+use crate::import::{parse_import, ImportFormat};
 use crate::lease::{
     is_interpreter, revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal,
     Purpose,
@@ -280,6 +281,35 @@ impl Broker {
         Ok(secret_from(item.item.secret))
     }
 
+    /// Imports external vault records after broker-side presence confirmation.
+    ///
+    /// # Errors
+    /// Returns presence, parse, store or audit failures.
+    pub fn owner_import(
+        &self,
+        format: ImportFormat,
+        data: &[u8],
+        password: &str,
+    ) -> Result<Vec<ItemId>, BrokerError> {
+        let method = self.confirm_owner("import vault records")?;
+        let records = parse_import(format, data, password)?;
+        let mut store = self.store()?;
+        let mut ids = Vec::with_capacity(records.len());
+        for record in records {
+            store.add(&record.item)?;
+            self.record(
+                Event::ItemAdded,
+                "owner",
+                Some(record.id.clone()),
+                None,
+                Some("import".to_owned()),
+                Some(confirmation_method(method).to_owned()),
+            )?;
+            ids.push(record.id);
+        }
+        Ok(ids)
+    }
+
     /// Applies a signed policy TOML after presence.
     ///
     /// # Errors
@@ -504,6 +534,26 @@ pub async fn dispatch_owner(
             let id = parse_item_id_value(params)?;
             let secret = broker.owner_reveal(&id)?;
             Ok(json!({ "secret": secret.as_str() }))
+        }
+        "import" => {
+            let format = params
+                .get("format")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrokerError::BadRequest("format is required".into()))?;
+            let format = ImportFormat::parse(format)
+                .map_err(|error| BrokerError::BadRequest(error.to_string()))?;
+            let encoded = params
+                .get("data")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrokerError::BadRequest("data is required".into()))?;
+            let data = BASE64.decode(encoded)
+                .map_err(|error| BrokerError::BadRequest(error.to_string()))?;
+            let password = params
+                .get("password")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrokerError::BadRequest("password is required".into()))?;
+            let ids = broker.owner_import(format, &data, password)?;
+            Ok(json!({ "ids": ids }))
         }
         "policy.apply" => {
             let text = params

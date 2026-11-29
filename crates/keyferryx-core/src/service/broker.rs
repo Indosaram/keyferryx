@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::{Audit, AuditError, Event, Record, WriterGuard, WriterLock};
 use crate::identity::{DeviceId, Identity, IdentityStore};
+use crate::import::ImportError;
 use crate::lease::{
     issue as issue_lease_token, open_anchored, sync_epoch_anchor, Lease, LeasePurpose,
     LeaseStateStore, LeaseStoreError, Purpose,
@@ -125,6 +126,10 @@ impl From<serde_json::Error> for BrokerError {
 impl From<super::http_error::HttpError> for BrokerError {
     fn from(error: super::http_error::HttpError) -> Self {
         Self::Http(error)
+}
+impl From<ImportError> for BrokerError {
+    fn from(error: ImportError) -> Self {
+        Self::BadRequest(error.to_string())
     }
 }
 

@@ -23,13 +23,13 @@ fn item_id() -> Uuid {
     Uuid::new_v4()
 }
 
-fn fixture(
-    identity: &Identity,
+fn fixture<'a>(
+    identity: &'a Identity,
     home: &Path,
     principal: &str,
     max_uses: u32,
     ttl: i64,
-) -> (Lease, LeaseStateStore<'_>, String) {
+) -> (Lease, LeaseStateStore<'a>, String) {
     let lease = Lease::new(LeaseInput {
         lease_id: Uuid::new_v4(),
         item_id: item_id(),

@@ -13,7 +13,6 @@ fn main() -> ExitCode {
         }
         [command, rest @ ..] if command == "presence-helper" => {
             let reason = OsString::from("--reason");
-            let timeout = OsString::from("--timeout");
             let mut helper_args = vec![reason];
             for arg in rest {
                 if arg == "--reason" || arg == "--timeout" {

@@ -455,8 +455,12 @@ action = "allow"
         .pointer("/content/0/text")
         .and_then(Value::as_str)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        .and_then(|result| result.get("lease_id").and_then(Value::as_str))
-        .map(str::to_owned)
+        .and_then(|result| {
+            result
+                .get("lease_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .expect("lease id in access reply");
 
     // Then: lease_status on that lease succeeds only for the authenticated principal.

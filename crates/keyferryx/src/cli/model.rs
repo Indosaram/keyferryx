@@ -39,16 +39,25 @@ pub enum Command {
     Approve(ApproveArgs),
     /// Reject a pending request.
     Reject(IdArgs),
-    /// Inspect or apply policy.
-    Policy(PolicyCommand),
+    /// Inspect or apply policy (subcommand: show|apply|check).
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
     /// Emergency revocation.
     Revoke(RevokeArgs),
-    /// Audit chain operations.
-    Audit(AuditCommand),
+    /// Audit chain operations (subcommand: tail|verify|stats).
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
     /// List enrolled devices.
     Devices,
-    /// Import external vault data.
-    Import(ImportCommand),
+    /// Import external vault data (subcommand: kdbx|bitwarden).
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
     /// Agent identity from the agent socket.
     Whoami,
     /// Request a lease through the agent socket.

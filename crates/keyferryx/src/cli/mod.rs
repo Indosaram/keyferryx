@@ -17,14 +17,14 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use clap::Parser as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use self::runtime::{daemon, presence_helper, DaemonRuntime};
+use self::runtime::{presence_helper, daemon, DaemonRuntime, NativeDaemon};
 
 /// Which broker surface a command is allowed to use.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,7 +89,7 @@ impl Error {
 
     /// Documented process exit status for this failure.
     #[must_use]
-    pub const fn exit_code(&self) -> ExitCode {
+    pub fn exit_code(&self) -> ExitCode {
         match self {
             Self::Usage(_) => ExitCode::from(2),
             Self::Denied(_) => ExitCode::from(3),
@@ -131,10 +131,7 @@ pub async fn execute(
         Command::Daemon(options) => daemon.run(options.home),
         Command::PresenceHelper(options) => match presence_helper(&options) {
             ExitCode::SUCCESS => Ok(()),
-            code => Err(Error::Unavailable(format!(
-                "presence helper exited with {}",
-                u8::from(code)
-            ))),
+            _ => Err(Error::Unavailable("presence helper failed".into())),
         },
         Command::Mcp => Err(Error::Broker("mcp not yet wired".into())),
         command => {
@@ -172,7 +169,7 @@ pub async fn run(args: &[OsString], transport: &dyn ClientTransport) -> ExitCode
     )
     .ok()
     .and_then(|cli| cli.home);
-    run_with(args, transport, &daemon::NativeDaemon, home.as_deref()).await
+    run_with(args, transport, &NativeDaemon, home.as_deref()).await
 }
 
 /// Resolves the broker home from flags or the environment.
@@ -232,11 +229,11 @@ async fn dispatch(
         Command::Approvals(args) => owner::approvals(transport, args).await,
         Command::Approve(args) => owner::approve(transport, args).await,
         Command::Reject(args) => owner::reject(transport, &args.id).await,
-        Command::Policy(command) => owner::policy(transport, command).await,
+        Command::Policy { command } => owner::policy(transport, command).await,
         Command::Revoke(args) => owner::revoke(transport, args).await,
-        Command::Audit(command) => owner::audit(transport, command).await,
+        Command::Audit { command } => owner::audit(transport, command).await,
         Command::Devices => owner::devices(transport).await,
-        Command::Import(command) => owner::import(transport, command).await,
+        Command::Import { command } => owner::import(transport, command).await,
         Command::Whoami => {
             let mut params = json!({});
             if let Some(token) = capability() {
@@ -434,7 +431,3 @@ pub fn os_args(args: &[OsString]) -> Vec<&OsStr> {
 }
 
 static HOME_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
-
-const _: () = {
-    assert!(Surface::Owner != Surface::Agent);
-};

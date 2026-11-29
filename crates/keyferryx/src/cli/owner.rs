@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tokio::time::{sleep, Duration};
 
 use super::{
-    read_secret, ApprovalsArgs, ApproveArgs, AuditCommand, AuditStatsArgs, BitwardenArgs,
+    read_secret, ApprovalsArgs, ApproveArgs, AuditCommand, BitwardenArgs,
     ClientTransport, EditArgs, Error, ImportCommand, KdbxArgs, PolicyCommand, RevokeArgs, Surface,
 };
 
@@ -29,7 +29,7 @@ pub async fn add(transport: &dyn ClientTransport, args: &super::AddArgs) -> Resu
                 "username": args.username,
                 "secret": secret,
                 "origin": args.origin,
-                "tags": args.tags,
+                "tags": args.tag,
             }),
         )
         .await
@@ -82,10 +82,9 @@ pub async fn approvals(
     if !args.watch || args.once {
         return Ok(first);
     }
-    let mut latest = first;
     loop {
         sleep(Duration::from_secs(1)).await;
-        latest = transport.call(Surface::Owner, method, json!({})).await?;
+        let _latest = transport.call(Surface::Owner, method, json!({})).await?;
     }
 }
 

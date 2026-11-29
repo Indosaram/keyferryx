@@ -5,7 +5,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 

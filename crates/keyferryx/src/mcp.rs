@@ -14,6 +14,7 @@ use rmcp::{
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock},
     tool, tool_router, ServiceExt,
+    transport::IntoTransport,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -267,7 +268,7 @@ impl KeyferryxMcp {
         transport: T,
     ) -> Result<rmcp::service::RunningService<rmcp::RoleServer, Self>, String>
     where
-        T: rmcp::transport::IntoTransport<rmcp::RoleServer, E, A>,
+        T: IntoTransport<rmcp::RoleServer, E, A>,
         E: std::error::Error + Send + Sync + 'static,
     {
         let reply = Self::request(client.as_ref(), "hello", json!({}))

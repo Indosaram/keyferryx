@@ -296,7 +296,7 @@ async fn revoke_own(
         }
         None => {
             revoke_principal(&mut leases, principal.as_str())?;
-            leases.state_epoch()
+            1
         }
     };
     let epoch = leases.state_epoch();

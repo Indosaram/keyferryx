@@ -1,4 +1,4 @@
-//! Unix peer credential checks and the abstract socket endpoint used by listeners.
+//! Unix peer credential checks and the listener endpoints used by the broker.
 
 use std::future::Future;
 use std::io;
@@ -99,23 +99,84 @@ pub enum Accepted {
     #[cfg(unix)]
     Owner(tokio::net::UnixStream),
     #[cfg(not(unix))]
-    AgentTcp(tokio::net::TcpStream),
+    AgentTcp(TcpStream),
     #[cfg(not(unix))]
-    OwnerTcp(tokio::net::TcpStream),
+    OwnerTcp(TcpStream),
 }
 
-/// Object-safe endpoint used by the accept loop.
+/// Listener factory, kept separate so a bound listener lives as long as its loop.
 pub trait Endpoint: Send + Sync {
-    /// Name used in log lines.
+    /// Name used in diagnostics.
     fn name(&self) -> &'static str;
-    /// Waits for the next accepted connection.
-    fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>>;
-    /// Serves a single accepted connection to completion.
-    fn serve(
+    /// Binds the listener once; dropping it unblocks a pending accept.
+    fn bind(&self) -> io::Result<BoundEndpoint>;
+}
+
+/// A bound listener and the surface it serves.
+pub struct BoundEndpoint {
+    inner: BoundKind,
+}
+
+enum BoundKind {
+    #[cfg(unix)]
+    Agent(tokio::net::UnixListener),
+    #[cfg(unix)]
+    Owner(tokio::net::UnixListener),
+    #[cfg(not(unix))]
+    AgentTcp(tokio::net::TcpListener),
+    #[cfg(not(unix))]
+    OwnerTcp(tokio::net::TcpListener),
+}
+
+impl BoundEndpoint {
+    /// Waits for one accepted connection.
+    pub fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>> {
+        Box::pin(async move {
+            match &self.inner {
+                #[cfg(unix)]
+                BoundKind::Agent(listener) => Ok(Accepted::Agent(listener.accept().await?.0)),
+                #[cfg(unix)]
+                BoundKind::Owner(listener) => Ok(Accepted::Owner(listener.accept().await?.0)),
+                #[cfg(not(unix))]
+                BoundKind::AgentTcp(listener) => {
+                    Ok(Accepted::AgentTcp(listener.accept().await?.0))
+                }
+                #[cfg(not(unix))]
+                BoundKind::OwnerTcp(listener) => {
+                    Ok(Accepted::OwnerTcp(listener.accept().await?.0))
+                }
+            }
+        })
+    }
+
+    /// Serves one accepted connection on this surface.
+    pub fn serve(
         &self,
         broker: Arc<Broker>,
         stream: Accepted,
-    ) -> Pin<Box<dyn Future<Output = Result<(), BrokerError>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<(), BrokerError>> + Send + '_>> {
+        Box::pin(async move {
+            match (&self.inner, stream) {
+                #[cfg(unix)]
+                (BoundKind::Agent(_), Accepted::Agent(stream)) => {
+                    super::agent::serve_unix(broker, stream).await
+                }
+                #[cfg(unix)]
+                (BoundKind::Owner(_), Accepted::Owner(stream)) => {
+                    super::owner::serve_unix(broker, stream).await
+                }
+                #[cfg(not(unix))]
+                (BoundKind::AgentTcp(_), Accepted::AgentTcp(stream)) => {
+                    super::agent::serve_tcp(broker, stream, String::new()).await
+                }
+                #[cfg(not(unix))]
+                (BoundKind::OwnerTcp(_), Accepted::OwnerTcp(stream)) => {
+                    super::owner::serve_tcp(broker, stream, String::new()).await
+                }
+                _ => Err(BrokerError::Transport("endpoint surface mismatch".into())),
+            }
+        })
+    }
 }
 
 /// Unix endpoint paths, constrained to the broker home.
@@ -163,34 +224,18 @@ impl Endpoint for UnixEndpoint {
         }
     }
 
-    fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>> {
-        let path = self.path.clone();
-        let agent = self.agent;
-        Box::pin(async move {
-            let listener = tokio::net::UnixListener::bind(&path)?;
-            let (stream, _) = listener.accept().await?;
-            Ok(if agent {
-                Accepted::Agent(stream)
+    fn bind(&self) -> io::Result<BoundEndpoint> {
+        let listener = std::os::unix::net::UnixListener::bind(&self.path)?;
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
+        let listener = tokio::net::UnixListener::from_std(listener)?;
+        Ok(BoundEndpoint {
+            inner: if self.agent {
+                BoundKind::Agent(listener)
             } else {
-                Accepted::Owner(stream)
-            })
-        })
-    }
-
-    fn serve(
-        &self,
-        broker: Arc<Broker>,
-        stream: Accepted,
-    ) -> Pin<Box<dyn Future<Output = Result<(), BrokerError>> + Send + '_>> {
-        Box::pin(async move {
-            match stream {
-                #[cfg(unix)]
-                Accepted::Agent(stream) => super::agent::serve_unix(broker, stream).await,
-                #[cfg(unix)]
-                Accepted::Owner(stream) => super::owner::serve_unix(broker, stream).await,
-                #[cfg(not(unix))]
-                _ => unreachable!(),
-            }
+                BoundKind::Owner(listener)
+            },
         })
     }
 }
@@ -259,35 +304,18 @@ impl Endpoint for TcpEndpoint {
         }
     }
 
-    fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>> {
-        let port = self.port;
-        let agent = self.agent;
-        Box::pin(async move {
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-            let (stream, _) = listener.accept().await?;
-            Ok(if agent {
-                Accepted::AgentTcp(stream)
+    fn bind(&self) -> io::Result<BoundEndpoint> {
+        // Async bind happens inside the spawned accept loop; a placeholder cannot
+        // be returned here. Use an ephemeral std listener instead.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))?;
+        listener.set_nonblocking(true)?;
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        Ok(BoundEndpoint {
+            inner: if self.agent {
+                BoundKind::AgentTcp(listener)
             } else {
-                Accepted::OwnerTcp(stream)
-            })
-        })
-    }
-
-    fn serve(
-        &self,
-        broker: Arc<Broker>,
-        stream: Accepted,
-    ) -> Pin<Box<dyn Future<Output = Result<(), BrokerError>> + Send + '_>> {
-        let token = self.token.clone();
-        Box::pin(async move {
-            match stream {
-                #[cfg(not(unix))]
-                Accepted::AgentTcp(stream) => super::agent::serve_tcp(broker, stream, token).await,
-                #[cfg(not(unix))]
-                Accepted::OwnerTcp(stream) => super::owner::serve_tcp(broker, stream, token).await,
-                #[cfg(unix)]
-                _ => unreachable!(),
-            }
+                BoundKind::OwnerTcp(listener)
+            },
         })
     }
 }

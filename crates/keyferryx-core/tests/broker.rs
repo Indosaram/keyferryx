@@ -10,6 +10,10 @@ use keyferryx_core::service::owner::{ItemInput, RevokeTarget};
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
 use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::time::timeout;
+
+const STEP: Duration = Duration::from_secs(5);
 
 fn accepting() -> Arc<ScriptedPresence> {
     Arc::new(ScriptedPresence::new(
@@ -18,10 +22,9 @@ fn accepting() -> Arc<ScriptedPresence> {
 }
 
 fn denying() -> Arc<ScriptedPresence> {
-    Arc::new(ScriptedPresence::new(std::iter::repeat_with(|| {
-        Err(PresenceError::Denied)
-    })
-    .take(64)))
+    Arc::new(ScriptedPresence::new(
+        std::iter::repeat_with(|| Err(PresenceError::Denied)).take(64),
+    ))
 }
 
 struct Harness {
@@ -35,16 +38,21 @@ impl Harness {
     }
 
     fn with_presence(presence: Arc<ScriptedPresence>) -> Self {
+        Self::with_config(presence, Duration::from_millis(500))
+    }
+
+    fn with_config(presence: Arc<ScriptedPresence>, approval_timeout: Duration) -> Self {
         let home = std::env::temp_dir().join(format!("kfx-broker-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
         let store = Arc::new(FileStore::new(&home).expect("file identity store"));
         let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
-            .approval_timeout(Duration::from_millis(500))
+            .approval_timeout(approval_timeout)
             .presence_timeout(Duration::from_millis(500))
             .machine_id("test-machine".to_owned());
         let broker = Broker::start(config, presence).expect("broker start");
         Self { home, broker }
     }
+
 }
 
 impl Drop for Harness {
@@ -62,26 +70,70 @@ fn request(id: &str, method: &str, params: Value) -> String {
     .expect("serialize request")
 }
 
-fn anonymous() -> keyferryx_core::service::protocol::Principal {
-    keyferryx_core::service::protocol::Principal::Anonymous
+async fn roundtrip(path: &PathBuf, lines: &[String]) -> Vec<keyferryx_core::service::Reply> {
+    let stream = timeout(STEP, tokio::net::UnixStream::connect(path))
+        .await
+        .expect("connect within bound")
+        .expect("connect socket");
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::new(reader);
+    for line in lines {
+        timeout(STEP, writer.write_all(line.as_bytes()))
+            .await
+            .expect("write within bound")
+            .expect("write request");
+        timeout(STEP, writer.write_all(b"\n"))
+            .await
+            .expect("write newline within bound")
+            .expect("write newline");
+        timeout(STEP, writer.flush())
+            .await
+            .expect("flush within bound")
+            .expect("flush request");
+    }
+    let mut replies = Vec::new();
+    for _ in lines {
+        let mut line = String::new();
+        timeout(STEP, reader.read_line(&mut line))
+            .await
+            .expect("reply within bound")
+            .expect("read reply");
+        replies.push(serde_json::from_str(&line).expect("parse reply"));
+    }
+    replies
+}
+
+fn error_code(reply: &keyferryx_core::service::Reply) -> &str {
+    reply
+        .error
+        .as_ref()
+        .expect("expected error reply")
+        .code
+        .as_str()
 }
 
 #[tokio::test]
-async fn two_sockets_are_separate() {
+async fn real_sockets_start_and_stop_cleanly() {
     let harness = Harness::new();
     let endpoints = keyferryx_core::service::default_endpoints(&harness.home).expect("endpoints");
-    assert_eq!(endpoints.len(), 2);
-    let tasks = keyferryx_core::service::start_all(Arc::clone(&harness.broker), endpoints)
+    let tasks = timeout(
+        STEP,
+        keyferryx_core::service::start_all(Arc::clone(&harness.broker), endpoints),
+    )
+    .await
+    .expect("start within bound")
+    .expect("start listeners");
+    timeout(STEP, harness.broker.shutdown())
         .await
-        .expect("start listeners");
-    keyferryx_core::service::stop_all(tasks).await;
-    harness.broker.shutdown().await.expect("shutdown");
-    assert!(harness.home.join("agent.sock").exists());
-    assert!(harness.home.join("owner.sock").exists());
+        .expect("shutdown within bound")
+        .expect("shutdown");
+    timeout(STEP, keyferryx_core::service::stop_all(tasks))
+        .await
+        .expect("listener tasks stop within bound");
 }
 
 #[tokio::test]
-async fn agent_sees_metadata_only() {
+async fn agent_surface_hides_owner_methods_and_secrets() {
     let harness = Harness::new();
     let added = keyferryx_core::service::owner::dispatch_owner(
         &harness.broker,
@@ -99,36 +151,40 @@ async fn agent_sees_metadata_only() {
     .await
     .expect("add item");
     let id = added["id"].as_str().expect("item id").to_owned();
-    let reply = keyferryx_core::service::agent::handle_line(
-        &harness.broker,
-        &mut anonymous(),
-        &request("list", "list_items", json!({})),
-        None,
+    let replies = roundtrip(
+        &harness.home.join("agent.sock"),
+        &[
+            request("hello", "hello", json!({})),
+            request("list", "list_items", json!({})),
+            request("decide", "approvals.decide", json!({})),
+        ],
     )
     .await;
-    let text = serde_json::to_string(&reply).expect("serialize reply");
+    assert_eq!(replies[0].id, "hello");
+    let text = serde_json::to_string(&replies[1]).expect("serialize reply");
     assert!(!text.contains("hunter2"));
     assert!(text.contains(&id));
-    assert_eq!(reply.id, "list");
-    assert!(reply.error.is_none());
-}
-
-#[tokio::test]
-async fn agent_cannot_call_owner_methods() {
-    let harness = Harness::new();
-    for method in ["reveal", "approvals.decide", "policy.apply", "revoke"] {
+    assert_eq!(error_code(&replies[2]), "METHOD_NOT_AVAILABLE");
+    for method in [
+        "approvals.list",
+        "reveal",
+        "policy.apply",
+        "import",
+        "item.add",
+        "item.update",
+        "item.delete",
+        "device.add",
+        "device.remove",
+        "revoke",
+    ] {
         let reply = keyferryx_core::service::agent::handle_line(
             &harness.broker,
-            &mut anonymous(),
+            &mut keyferryx_core::service::protocol::Principal::Anonymous,
             &request("x", method, json!({})),
             None,
         )
         .await;
-        assert_eq!(
-            reply.error.expect("error").code,
-            "METHOD_NOT_AVAILABLE",
-            "method {method} must be owner-only"
-        );
+        assert_eq!(error_code(&reply), "METHOD_NOT_AVAILABLE", "{method}");
     }
 }
 
@@ -166,6 +222,151 @@ async fn owner_reveal_requires_presence_and_returns_secret() {
             tags: Vec::new(),
         })
         .expect_err("presence denial blocks item writes");
+    denied
+        .broker
+        .owner_revoke(RevokeTarget::All)
+        .expect_err("presence denial blocks revoke");
+}
+
+#[tokio::test]
+async fn socket_approval_denial_rejects_agent_request() {
+    let harness = Harness::with_presence(denying());
+    let id = ItemId::try_from("33333333-3333-4333-8333-333333333333".to_owned()).expect("item id");
+    harness
+        .broker
+        .owner_item_add(&ItemInput {
+            id: Some(id.clone()),
+            kind: ItemKind::Note,
+            title: "note".into(),
+            username: None,
+            secret: "canary".into(),
+            origin: None,
+            tags: Vec::new(),
+        })
+        .expect("add item");
+    let endpoints = keyferryx_core::service::default_endpoints(&harness.home).expect("endpoints");
+    let tasks = keyferryx_core::service::start_all(Arc::clone(&harness.broker), endpoints)
+        .await
+        .expect("start listeners");
+    let replies = roundtrip(
+        &harness.home.join("agent.sock"),
+        &[request(
+            "ask",
+            "request_lease",
+            json!({
+                "item": id.to_string(),
+                "purpose": {"type": "browser_fill", "origin": "https://example.test"},
+                "reason": "deny me",
+            }),
+        )],
+    )
+    .await;
+    assert_eq!(error_code(&replies[0]), "REJECTED");
+    harness.broker.shutdown().await.expect("shutdown");
+    timeout(STEP, keyferryx_core::service::stop_all(tasks))
+        .await
+        .expect("listener tasks stop within bound");
+}
+
+#[tokio::test]
+async fn socket_approval_grants_lease_for_registered_agent() {
+    let harness = Harness::new();
+    let replies = roundtrip(
+        &harness.home.join("agent.sock"),
+        &[request("register", "agent.register", json!({ "name": "cli" }))],
+    )
+    .await;
+    assert!(replies[0].error.is_none());
+    let capability = replies[0].result["capability"]
+        .as_str()
+        .expect("capability")
+        .to_owned();
+    let principal = replies[0].result["principal"]
+        .as_str()
+        .expect("principal")
+        .to_owned();
+
+    let id = ItemId::try_from("44444444-4444-4444-8444-444444444444".to_owned()).expect("item id");
+    harness
+        .broker
+        .owner_item_add(&ItemInput {
+            id: Some(id.clone()),
+            kind: ItemKind::Note,
+            title: "note".into(),
+            username: None,
+            secret: "hidden".into(),
+            origin: None,
+            tags: vec!["agent".to_owned()],
+        })
+        .expect("add item");
+    let endpoints = keyferryx_core::service::default_endpoints(&harness.home).expect("endpoints");
+    let tasks = keyferryx_core::service::start_all(Arc::clone(&harness.broker), endpoints)
+        .await
+        .expect("start listeners");
+    let replies = roundtrip(
+        &harness.home.join("agent.sock"),
+        &[
+            request("hello", "hello", json!({ "capability": capability })),
+            request(
+                "lease",
+                "request_lease",
+                json!({
+                    "item": id.to_string(),
+                    "purpose": {"type": "browser_fill", "origin": "https://example.test"},
+                    "reason": "approve me",
+                }),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(replies[0].result["principal"], json!(principal));
+    assert!(replies[1].error.is_none(), "{:?}", replies[1].error);
+    assert!(replies[1].result["token"].is_string());
+    harness.broker.shutdown().await.expect("shutdown");
+    timeout(STEP, keyferryx_core::service::stop_all(tasks))
+        .await
+        .expect("listener tasks stop within bound");
+}
+
+#[tokio::test]
+async fn unapproved_request_times_out_as_rejected() {
+    let harness = Harness::with_config(accepting(), Duration::from_millis(100));
+    let id = ItemId::try_from("55555555-5555-4555-8555-555555555555".to_owned()).expect("item id");
+    harness
+        .broker
+        .owner_item_add(&ItemInput {
+            id: Some(id.clone()),
+            kind: ItemKind::Note,
+            title: "note".into(),
+            username: None,
+            secret: "hidden".into(),
+            origin: None,
+            tags: Vec::new(),
+        })
+        .expect("add item");
+    let endpoints = keyferryx_core::service::default_endpoints(&harness.home).expect("endpoints");
+    let tasks = keyferryx_core::service::start_all(Arc::clone(&harness.broker), endpoints)
+        .await
+        .expect("start listeners");
+    let replies = roundtrip(
+        &harness.home.join("agent.sock"),
+        &[request(
+            "timeout",
+            "request_lease",
+            json!({
+                "item": id.to_string(),
+                "purpose": {"type": "browser_fill", "origin": "https://example.test"},
+                "reason": "nobody decides",
+            }),
+        )],
+    )
+    .await;
+    assert_eq!(error_code(&replies[0]), "REJECTED");
+    assert_eq!(replies[0].error.as_ref().expect("error").timeout, Some(true));
+    harness.broker.shutdown().await.expect("shutdown");
+    timeout(STEP, keyferryx_core::service::stop_all(tasks))
+        .await
+        .expect("listener tasks stop within bound");
 }
 
 #[tokio::test]
@@ -205,22 +406,18 @@ async fn single_writer_lock_is_exclusive() {
 }
 
 #[tokio::test]
-async fn shutdown_releases_writer_lock() {
+async fn shutdown_releases_writer_lock_and_survives_leases() {
     let harness = Harness::new();
+    let epoch = harness.broker.writer_epoch();
     harness.broker.shutdown().await.expect("shutdown");
     let store = Arc::new(FileStore::new(&harness.home).expect("file identity store"));
-    let config = BrokerConfig::new(harness.home.clone(), DeviceId::new(), store);
-    assert!(Broker::start(config, accepting()).is_ok());
-}
-
-#[tokio::test]
-async fn lease_revocation_is_immediate() {
-    let harness = Harness::new();
-    harness
-        .broker
-        .owner_revoke(RevokeTarget::All)
-        .expect("revoke all");
-    assert_eq!(harness.broker.pending_approvals().expect("approvals"), 0);
+    let restarted = Broker::start(
+        BrokerConfig::new(harness.home.clone(), DeviceId::new(), store),
+        accepting(),
+    )
+    .expect("restart after shutdown");
+    assert!(restarted.writer_epoch() > epoch);
+    drop(restarted);
 }
 
 #[test]

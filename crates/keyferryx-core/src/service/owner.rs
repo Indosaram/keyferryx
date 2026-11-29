@@ -303,11 +303,12 @@ impl Broker {
         }))
     }
 
-    /// Emergency revoke. Presence is deliberately not required.
+    /// Revokes a target after broker-side presence confirmation.
     ///
     /// # Errors
-    /// Returns lease state or audit failures.
+    /// Returns presence, lease state or audit failures.
     pub fn owner_revoke(&self, target: RevokeTarget) -> Result<(), BrokerError> {
+        let method = self.confirm_owner("revoke access")?;
         let mut store = self.store()?;
         let mut leases = self.lease_state(&store)?;
         match target {
@@ -322,7 +323,14 @@ impl Broker {
         }
         let epoch = leases.state_epoch();
         crate::lease::sync_epoch_anchor(&mut store, epoch)?;
-        self.record(Event::Revoked, "owner", None, None, None, None)?;
+        self.record(
+            Event::Revoked,
+            "owner",
+            None,
+            None,
+            None,
+            Some(confirmation_method(method).to_owned()),
+        )?;
         Ok(())
     }
 

@@ -5,10 +5,8 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use super::agent;
 use super::broker::Broker;
-use super::owner;
-use super::transport::Endpoint;
+use super::transport::{BoundEndpoint, Endpoint};
 
 /// Starts all configured listeners on the current Tokio runtime.
 ///
@@ -20,10 +18,16 @@ pub async fn start_all(
 ) -> Result<JoinSet<()>, super::broker::BrokerError> {
     let mut tasks = JoinSet::new();
     for endpoint in endpoints {
+        let listener = Arc::new(endpoint.bind()?);
         let broker = Arc::clone(&broker);
         let shutdown = broker.shutdown_signal();
+        let stop_listener = Arc::clone(&listener);
+        let stop_signal = shutdown.clone();
         tasks.spawn(async move {
-            run_one(broker, endpoint, shutdown).await;
+            watch_stop(stop_signal, stop_listener).await;
+        });
+        tasks.spawn(async move {
+            run_one(broker, listener, shutdown).await;
         });
     }
     Ok(tasks)
@@ -31,21 +35,19 @@ pub async fn start_all(
 
 async fn run_one(
     broker: Arc<Broker>,
-    endpoint: Box<dyn Endpoint>,
+    listener: Arc<BoundEndpoint>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let endpoint: Arc<dyn Endpoint> = Arc::from(endpoint);
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
-            accepted = endpoint.accept() => {
+            accepted = listener.accept() => {
                 match accepted {
                     Ok(stream) => {
                         let broker = Arc::clone(&broker);
-                        let endpoint = Arc::clone(&endpoint);
-                        tokio::spawn(async move {
-                            let _ = endpoint.serve(broker, stream).await;
-                        });
+                        match listener.serve(broker, stream).await {
+                            Ok(()) | Err(_) => {}
+                        }
                     }
                     Err(error) => {
                         eprintln!("broker socket accept failed: {error}");
@@ -55,6 +57,16 @@ async fn run_one(
             }
         }
     }
+}
+
+async fn watch_stop(mut shutdown: watch::Receiver<bool>, listener: Arc<BoundEndpoint>) {
+    while !*shutdown.borrow() {
+        match shutdown.changed().await {
+            Ok(()) => break,
+            Err(_) => break,
+        }
+    }
+    drop(listener);
 }
 
 /// Stops all listener tasks and waits for their completion.
@@ -84,23 +96,4 @@ pub fn default_endpoints(
             Box::new(super::transport::TcpEndpoint::owner(token_hex)?),
         ])
     }
-}
-
-/// Exposes the agent module name for diagnostics.
-#[must_use]
-pub const fn agent_surface() -> &'static str {
-    "agent"
-}
-
-/// Exposes the owner module name for diagnostics.
-#[must_use]
-pub const fn owner_surface() -> &'static str {
-    "owner"
-}
-
-/// Keeps the surface-specific handler types in scope for rustdoc and tests.
-#[allow(dead_code)]
-fn assert_surface_types() {
-    let _ = std::any::type_name::<agent::AgentMethod>();
-    let _ = std::any::type_name::<owner::RevokeTarget>();
 }

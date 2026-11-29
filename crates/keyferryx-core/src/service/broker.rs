@@ -126,6 +126,7 @@ impl From<serde_json::Error> for BrokerError {
 impl From<super::http_error::HttpError> for BrokerError {
     fn from(error: super::http_error::HttpError) -> Self {
         Self::Http(error)
+    }
 }
 impl From<ImportError> for BrokerError {
     fn from(error: ImportError) -> Self {

@@ -5,41 +5,75 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use keyferryx_core::identity::{DeviceId, FileStore};
-use keyferryx_core::lease::{issue as issue_lease, Lease, LeaseInput, LeasePurpose, Purpose};
 use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
-use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
+use keyferryx_core::service::{
+    default_endpoints, start_all, stop_all, Broker, BrokerConfig, Envelope, Principal, Reply,
+};
 use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use wiremock::matchers::{header, method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
 const STEP: Duration = Duration::from_secs(15);
 const SECRET: &str = "KFX-CANARY-7f3a9-s3cr3t+/=";
 const TITLE: &str = "http key";
 const HEADER: &str = "Authorization";
-const PRINCIPAL: &str = "agent:http-test";
+const PRINCIPAL: &str = "agent:cli:http-agent";
+
+struct NoHeader(String);
+
+impl Match for NoHeader {
+    fn matches(&self, request: &Request) -> bool {
+        request
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            != Some(self.0.as_str())
+    }
+}
 
 struct Harness {
     home: PathBuf,
     broker: Arc<Broker>,
+    principal: Principal,
+    capability: String,
+    tasks: JoinSet<()>,
 }
 
 impl Harness {
-    fn new() -> Self {
+    async fn new() -> Self {
         let home = std::env::temp_dir().join(format!("kfx-http-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
         let store = Arc::new(FileStore::new(&home).expect("file identity store"));
         let device = DeviceId::new();
-        let config =
-            BrokerConfig::new(home.clone(), device, store).machine_id("test-machine".to_owned());
+        let config = BrokerConfig::new(home.clone(), device, store)
+            .approval_timeout(Duration::from_secs(5))
+            .machine_id("test-machine".to_owned());
         let presence = Arc::new(ScriptedPresence::new(
-            std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(64),
+            std::iter::repeat_with(|| Err(PresenceError::Denied)).take(64),
         ));
         let broker = Broker::start(config, presence).expect("broker start");
-        Self { home, broker }
+        let capability = broker
+            .owner_mint_session_capability(PRINCIPAL)
+            .expect("register agent capability");
+        let principal = Principal::Agent {
+            name: PRINCIPAL.to_owned(),
+            capability: capability.clone(),
+        };
+        let endpoints = default_endpoints(&home).expect("endpoints");
+        let tasks = start_all(Arc::clone(&broker), endpoints)
+            .await
+            .expect("start listeners");
+        Self {
+            home,
+            broker,
+            principal,
+            capability,
+            tasks,
+        }
     }
 
     fn item(&self, id: &str) -> ItemId {
@@ -58,66 +92,95 @@ impl Harness {
         id
     }
 
-    fn lease(&self, item_id: &ItemId, host_allow: Vec<String>) -> String {
-        let lease = Lease::new(LeaseInput {
-            lease_id: uuid::Uuid::new_v4(),
-            item_id: uuid::Uuid::parse_str(&String::from(item_id.clone())).expect("uuid"),
-            principal: PRINCIPAL.to_owned(),
-            machine_id: "test-machine".to_owned(),
-            purpose: LeasePurpose::http(
-                keyferryx_core::lease::HttpPurpose::new(host_allow, HEADER, Some("Bearer ".into()))
-                    .expect("http purpose"),
-            )
-            .expect("purpose"),
-            issued_at: keyferryx_core::service::broker::now_secs(),
-            expires_at: keyferryx_core::service::broker::now_secs() + 3600,
-            max_uses: 64,
-            nonce: [7; 16],
-        })
-        .expect("lease");
-        let mut store = self.broker.store().expect("store");
-        let mut state = self.broker.lease_state(&store).expect("lease state");
-        issue_lease(&self.broker.identity, &lease, &mut state).expect("issue")
+    async fn lease(&mut self, item_id: &ItemId, host_allow: Vec<String>) -> String {
+        let approver = tokio::spawn({
+            let broker = Arc::clone(&self.broker);
+            async move {
+                for _ in 0..200 {
+                    let approvals = broker.owner_approvals_list().expect("list approvals");
+                    if let Some(approval) = approvals.first() {
+                        broker
+                            .owner_decide(approval.id, true, None, false)
+                            .await
+                            .expect("decide approval");
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                panic!("approval never became pending");
+            }
+        });
+        let envelope = Envelope {
+            id: "lease".to_owned(),
+            method: "request_lease".to_owned(),
+            params: json!({
+                "item": item_id.to_string(),
+                "purpose": {
+                    "kind": "http",
+                    "host_allow": host_allow,
+                    "header_name": HEADER,
+                },
+                "reason": "http test",
+            }),
+        };
+        let reply = timeout(
+            STEP,
+            keyferryx_core::service::agent::dispatch(
+                &self.broker,
+                &mut self.principal,
+                &envelope,
+                None,
+            ),
+        )
+        .await
+        .expect("lease within bound")
+        .expect("lease request");
+        approver.await.expect("approver task");
+        reply["token"].as_str().expect("lease token").to_owned()
     }
 
-    async fn request(&self, params: Value) -> keyferryx_core::service::Reply {
-        let mut stream = tokio::net::UnixStream::connect(self.home.join("agent.sock"))
-            .await
-            .expect("connect agent socket");
-        let line = serde_json::to_string(&Envelope {
-            id: "http".into(),
-            method: "http_request".into(),
+    async fn request(&mut self, params: Value) -> Reply {
+        let envelope = Envelope {
+            id: "http".to_owned(),
+            method: "http_request".to_owned(),
             params,
+        };
+        timeout(
+            STEP,
+            keyferryx_core::service::agent::dispatch(
+                &self.broker,
+                &mut self.principal,
+                &envelope,
+                None,
+            ),
+        )
+        .await
+        .expect("http within bound")
+        .unwrap_or_else(|error| Reply {
+            id: "http".to_owned(),
+            result: None,
+            error: Some(keyferryx_core::service::ErrorBody {
+                code: keyferryx_core::service::http::error_code(&error),
+                message: error.to_string(),
+                timeout: None,
+            }),
         })
-        .expect("serialize request");
-        timeout(STEP, stream.write_all(line.as_bytes()))
-            .await
-            .expect("write within bound")
-            .expect("write");
-        timeout(STEP, stream.write_all(b"\n"))
-            .await
-            .expect("newline within bound")
-            .expect("newline");
-        let mut response = String::new();
-        timeout(STEP, BufReader::new(stream).read_line(&mut response))
-            .await
-            .expect("reply within bound")
-            .expect("read reply");
-        serde_json::from_str(&response).expect("parse reply")
     }
-}
 
-impl Drop for Harness {
-    fn drop(&mut self) {
+    async fn shutdown(mut self) {
+        self.broker.shutdown().await.expect("shutdown");
+        timeout(STEP, stop_all(&mut self.tasks))
+            .await
+            .expect("listener tasks stop within bound");
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 
-fn error_code(reply: &keyferryx_core::service::Reply) -> &str {
+fn error_code(reply: &Reply) -> &str {
     reply.error.as_ref().expect("expected error").code.as_str()
 }
 
-fn result(reply: &keyferryx_core::service::Reply) -> &Value {
+fn result(reply: &Reply) -> &Value {
     reply.result.as_ref().expect("expected result")
 }
 
@@ -132,9 +195,14 @@ fn deny_events(harness: &Harness) -> usize {
 }
 
 fn host(server: &MockServer) -> String {
-    let uri = server.uri();
-    let without = uri.strip_prefix("http://").expect("http uri");
-    without.split(':').next().expect("host").to_owned()
+    server
+        .uri()
+        .strip_prefix("http://")
+        .expect("http uri")
+        .split(':')
+        .next()
+        .expect("host")
+        .to_owned()
 }
 
 fn allow(server: &MockServer) -> Vec<String> {
@@ -156,9 +224,9 @@ async fn allowed_get_injects_header_and_redacts_echo() {
         .expect(1)
         .mount(&server)
         .await;
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("11111111-1111-4111-8111-111111111111");
-    let token = harness.lease(&id, allow(&server));
+    let token = harness.lease(&id, allow(&server)).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -173,6 +241,7 @@ async fn allowed_get_injects_header_and_redacts_echo() {
     assert_eq!(result(&reply)["body"], json!(format!("echo={marker}")));
     assert_eq!(result(&reply)["headers"]["x-echo"], json!(marker));
     assert_eq!(deny_events(&harness), 0);
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -185,9 +254,9 @@ async fn body_template_is_sent_literally() {
         .expect(1)
         .mount(&server)
         .await;
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("22222222-2222-4222-8222-222222222222");
-    let token = harness.lease(&id, allow(&server));
+    let token = harness.lease(&id, allow(&server)).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -199,6 +268,7 @@ async fn body_template_is_sent_literally() {
         .await;
     assert!(reply.error.is_none(), "{:?}", reply.error);
     assert_eq!(result(&reply)["body"], json!("ok"));
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -209,9 +279,9 @@ async fn agent_header_override_is_refused_before_any_http_call() {
         .expect(0)
         .mount(&server)
         .await;
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("33333333-3333-4333-8333-333333333333");
-    let token = harness.lease(&id, allow(&server));
+    let token = harness.lease(&id, allow(&server)).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -222,13 +292,16 @@ async fn agent_header_override_is_refused_before_any_http_call() {
         .await;
     assert_eq!(error_code(&reply), "FORBIDDEN_HEADER_OVERRIDE");
     assert_eq!(deny_events(&harness), 1);
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn disallowed_host_is_refused_before_any_http_call() {
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("44444444-4444-4444-8444-444444444444");
-    let token = harness.lease(&id, vec!["allowed.example.test".to_owned()]);
+    let token = harness
+        .lease(&id, vec!["allowed.example.test".to_owned()])
+        .await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -239,13 +312,14 @@ async fn disallowed_host_is_refused_before_any_http_call() {
         .await;
     assert_eq!(error_code(&reply), "HOST_NOT_ALLOWED");
     assert_eq!(deny_events(&harness), 1);
+    harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn plain_http_to_non_loopback_is_refused() {
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("55555555-5555-4555-8555-555555555555");
-    let token = harness.lease(&id, vec!["example.com".to_owned()]);
+    let token = harness.lease(&id, vec!["example.com".to_owned()]).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -256,6 +330,7 @@ async fn plain_http_to_non_loopback_is_refused() {
         .await;
     assert_eq!(error_code(&reply), "INSECURE_SCHEME");
     assert_eq!(deny_events(&harness), 1);
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -263,7 +338,7 @@ async fn cross_origin_redirect_drops_secret_header() {
     let second = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/next"))
-        .and(header(HEADER, format!("Bearer {SECRET}")).not())
+        .and(NoHeader(format!("Bearer {SECRET}")))
         .respond_with(ResponseTemplate::new(200).set_body_string("second"))
         .expect(1)
         .mount(&second)
@@ -278,11 +353,11 @@ async fn cross_origin_redirect_drops_secret_header() {
         .expect(1)
         .mount(&first)
         .await;
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("66666666-6666-4666-8666-666666666666");
     let mut next = allow(&first);
     next.extend(allow(&second));
-    let token = harness.lease(&id, next);
+    let token = harness.lease(&id, next).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -293,6 +368,7 @@ async fn cross_origin_redirect_drops_secret_header() {
         .await;
     assert!(reply.error.is_none(), "{:?}", reply.error);
     assert_eq!(result(&reply)["body"], json!("second"));
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -311,9 +387,9 @@ async fn redirect_to_disallowed_host_is_refused_before_contact() {
         .expect(1)
         .mount(&first)
         .await;
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("77777777-7777-4777-8777-777777777777");
-    let token = harness.lease(&id, allow(&first));
+    let token = harness.lease(&id, allow(&first)).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -324,6 +400,7 @@ async fn redirect_to_disallowed_host_is_refused_before_contact() {
         .await;
     assert_eq!(error_code(&reply), "HOST_NOT_ALLOWED");
     assert_eq!(deny_events(&harness), 1);
+    harness.shutdown().await;
 }
 
 #[tokio::test]
@@ -334,9 +411,9 @@ async fn oversized_response_is_refused() {
         .expect(1)
         .mount(&server)
         .await;
-    let harness = Harness::new();
+    let mut harness = Harness::new().await;
     let id = harness.item("88888888-8888-4888-8888-888888888888");
-    let token = harness.lease(&id, allow(&server));
+    let token = harness.lease(&id, allow(&server)).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -347,6 +424,7 @@ async fn oversized_response_is_refused() {
         .await;
     assert_eq!(error_code(&reply), "RESPONSE_TOO_LARGE");
     assert_eq!(deny_events(&harness), 1);
+    harness.shutdown().await;
 }
 
 #[test]
@@ -356,7 +434,9 @@ fn wildcard_allow_matches_only_subdomains() {
         "api.example.com",
         &allow
     ));
-    assert!(!keyferryx_core::service::http_policy::host_allowed_for_test("example.com", &allow));
+    assert!(
+        !keyferryx_core::service::http_policy::host_allowed_for_test("example.com", &allow)
+    );
     assert!(
         !keyferryx_core::service::http_policy::host_allowed_for_test("evil-example.com", &allow)
     );

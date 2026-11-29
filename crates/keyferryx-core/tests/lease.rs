@@ -463,12 +463,18 @@ fn unknown_field_in_signed_leases_json_fails_closed() {
     let path = home.path().join("leases.json");
     let original: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let mut injected = original.clone();
-    injected
-        .as_object_mut()
-        .unwrap()
-        .insert("extra".to_owned(), serde_json::json!(1));
-    fs::write(&path, serde_json::to_vec(&injected).unwrap()).unwrap();
+    let injected = serde_json::to_string(&serde_json::json!({
+        "device_id": original["device_id"].clone(),
+        "state_epoch": original["state_epoch"].clone(),
+        "records": original["records"].clone(),
+        "revoked_principals": original["revoked_principals"].clone(),
+        "revoked_items": original["revoked_items"].clone(),
+        "revoke_all": original["revoke_all"].clone(),
+        "signature": original["signature"].clone(),
+        "extra": 1,
+    }))
+    .unwrap();
+    fs::write(&path, injected).unwrap();
     // When
     let mut reopened = LeaseStateStore::open(home.path(), &identity).unwrap();
     let result = verify(&token, NOW, "machine-a", "agent-1", &mut reopened);

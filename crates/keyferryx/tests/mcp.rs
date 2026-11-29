@@ -79,7 +79,7 @@ struct TestClient;
 
 impl ClientHandler for TestClient {
     fn get_info(&self) -> ClientConfig {
-        ClientConfig::default()
+        ClientConfig::default().with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 }
 
@@ -246,9 +246,7 @@ async fn connect(
 ) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
     let (server_io, client_io) = duplex(64 * 1024);
     let mcp_client = client;
-    let config =
-        ClientConfig::default().with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
-    let client = timeout(config.serve(client_io))
+    let client = timeout(TestClient.serve(client_io))
         .await
         .expect("client initialize");
     tokio::spawn(async move {

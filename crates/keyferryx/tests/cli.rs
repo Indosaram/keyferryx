@@ -113,9 +113,9 @@ fn spawn_surface(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let path: PathBuf = if agent {
-        socket_path(&broker.home(), Surface::Agent)
+        socket_path(broker.home(), Surface::Agent)
     } else {
-        socket_path(&broker.home(), Surface::Owner)
+        socket_path(broker.home(), Surface::Owner)
     };
     tasks.spawn(async move {
         let _ = std::fs::remove_file(&path);

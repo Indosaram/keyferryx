@@ -27,10 +27,8 @@ pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// methods.
 pub trait McpAgentClient: Send + Sync {
     /// Sends one request and returns its reply.
-    fn call(
-        &self,
-        request: Envelope,
-    ) -> impl Future<Output = Result<Reply, io::Error>> + Send + '_;
+    fn call(&self, request: Envelope)
+        -> impl Future<Output = Result<Reply, io::Error>> + Send + '_;
 }
 
 /// Connects to the standalone broker's agent socket: Unix domain socket, or loopback TCP with
@@ -76,7 +74,6 @@ impl SocketAgentClient {
             transport_token,
         }
     }
-
 }
 
 impl McpAgentClient for SocketAgentClient {
@@ -133,14 +130,20 @@ impl McpAgentClient for SocketAgentClient {
                     params: json!({ "transport_token": token }),
                 };
                 writer
-                    .write_all(serde_json::to_string(&hello).map_err(io::Error::other)?.as_bytes())
+                    .write_all(
+                        serde_json::to_string(&hello)
+                            .map_err(io::Error::other)?
+                            .as_bytes(),
+                    )
                     .await?;
                 writer.write_all(b"\n").await?;
                 writer.flush().await?;
                 let mut greeting = String::new();
                 tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut greeting))
                     .await
-                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker hello timeout"))??;
+                    .map_err(|_| {
+                        io::Error::new(io::ErrorKind::TimedOut, "broker hello timeout")
+                    })??;
                 let greeting: Reply = serde_json::from_str(&greeting).map_err(io::Error::other)?;
                 if greeting.error.is_some() {
                     return Err(io::Error::other("broker hello failed"));
@@ -308,11 +311,18 @@ impl KeyferryxMcp {
         }
     }
 
-    #[tool(description = "Requests a scoped lease from the broker and never returns secret values.")]
-    async fn request_access(&self, Parameters(request): Parameters<AccessRequest>) -> CallToolResult {
+    #[tool(
+        description = "Requests a scoped lease from the broker and never returns secret values."
+    )]
+    async fn request_access(
+        &self,
+        Parameters(request): Parameters<AccessRequest>,
+    ) -> CallToolResult {
         let purpose = match request.purpose.as_str() {
             "browser_fill" => json!({ "kind": "browser_fill", "origin": request.reason }),
-            "exec" => json!({ "kind": "exec", "program_path": request.reason, "interpreter": false }),
+            "exec" => {
+                json!({ "kind": "exec", "program_path": request.reason, "interpreter": false })
+            }
             "http" | "ssh" => {
                 return ToolFailure::bad_request(
                     "use exec_with_secret or http_request for this purpose",
@@ -376,7 +386,10 @@ impl KeyferryxMcp {
     }
 
     #[tool(description = "Checks the caller's lease status and never returns secret values.")]
-    async fn lease_status(&self, Parameters(request): Parameters<LeaseIdRequest>) -> CallToolResult {
+    async fn lease_status(
+        &self,
+        Parameters(request): Parameters<LeaseIdRequest>,
+    ) -> CallToolResult {
         match Self::request(
             self.client.as_ref(),
             "lease_status",
@@ -404,7 +417,9 @@ impl KeyferryxMcp {
         }
     }
 
-    #[tool(description = "Fills a browser login when Ferryx advertises browserFill and never returns secret values.")]
+    #[tool(
+        description = "Fills a browser login when Ferryx advertises browserFill and never returns secret values."
+    )]
     async fn browser_fill_login(
         &self,
         Parameters(request): Parameters<BrowserFillRequest>,

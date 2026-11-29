@@ -66,15 +66,14 @@ impl Harness {
         let home = Arc::new(tempfile::tempdir().expect("temp home"));
         std::fs::create_dir_all(home.path()).expect("home directory");
         let store = Arc::new(FileStore::new(home.path()).expect("file identity store"));
-        let config = BrokerConfig::new(
-            home.path().to_owned(),
-            DeviceId::new(),
-            store,
-        )
-        .approval_timeout(Duration::from_millis(200))
-        .presence_timeout(Duration::from_millis(200))
-        .machine_id("mcp-test".to_owned());
-        let presence = Arc::new(ScriptedPresence::new(vec![Ok(PresenceMethod::Scripted); 64]));
+        let config = BrokerConfig::new(home.path().to_owned(), DeviceId::new(), store)
+            .approval_timeout(Duration::from_millis(200))
+            .presence_timeout(Duration::from_millis(200))
+            .machine_id("mcp-test".to_owned());
+        let presence = Arc::new(ScriptedPresence::new(vec![
+            Ok(PresenceMethod::Scripted);
+            64
+        ]));
         let broker = Broker::start(config, presence).expect("broker start");
         let endpoints = keyferryx_core::service::default_endpoints(home.path()).expect("endpoints");
         let listeners = keyferryx_core::service::start_all(Arc::clone(&broker), endpoints)
@@ -193,7 +192,10 @@ async fn compiled_binary_answers_initialize_and_tools_list_over_stdio() {
     );
     for tool in tools {
         let description = tool["description"].as_str().unwrap_or_default();
-        assert!(description.contains("never returns secret values"), "{description}");
+        assert!(
+            description.contains("never returns secret values"),
+            "{description}"
+        );
     }
 }
 
@@ -207,7 +209,9 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
     Ok(())
 }
 
-async fn connect(client: Arc<dyn McpAgentClient>) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
+async fn connect(
+    client: Arc<dyn McpAgentClient>,
+) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
     let (server_io, client_io) = duplex(64 * 1024);
     let client = timeout(TestClient.serve(client_io))
         .await
@@ -230,10 +234,7 @@ async fn tools_list_exposes_exactly_seven_agent_tools() {
         .expect("tools/list result")
         .tools;
     // Then: no owner or value-returning tool is present.
-    let mut names: Vec<String> = tools
-        .iter()
-        .map(|tool| tool.name.to_string())
-        .collect();
+    let mut names: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
     names.sort();
     assert_eq!(
         names,
@@ -249,7 +250,10 @@ async fn tools_list_exposes_exactly_seven_agent_tools() {
     );
     for tool in &tools {
         let description = tool.description.as_deref().unwrap_or_default();
-        assert!(description.contains("never returns secret values"), "{description}");
+        assert!(
+            description.contains("never returns secret values"),
+            "{description}"
+        );
     }
     client.cancel().await.expect("client cancel");
 }
@@ -258,7 +262,9 @@ async fn tools_list_exposes_exactly_seven_agent_tools() {
 async fn list_items_returns_metadata_without_canary() {
     // Given: a live broker holding a canary secret.
     let harness = Harness::new().await;
-    harness.add_item("11111111-1111-4111-8111-111111111111", false).await;
+    harness
+        .add_item("11111111-1111-4111-8111-111111111111", false)
+        .await;
     let client = connect(Arc::new(harness.client())).await;
     // When: list_items is called through MCP.
     let result = timeout(
@@ -308,7 +314,9 @@ async fn browser_fill_login_is_rejected_when_broker_lacks_capability() {
 async fn request_access_on_deny_item_reports_reason_without_canary() {
     // Given: a broker holding a deny-policy item.
     let harness = Harness::new().await;
-    let item = harness.add_item("22222222-2222-4222-8222-222222222222", true).await;
+    let item = harness
+        .add_item("22222222-2222-4222-8222-222222222222", true)
+        .await;
     let client = connect(Arc::new(harness.client())).await;
     // When: request_access is called for that item.
     let result = timeout(

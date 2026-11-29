@@ -9,7 +9,8 @@ use super::{ArgSlot, LeaseError, INTERPRETERS, MAX_PARAM_BYTES};
 
 /// Returns true when the canonical file name names a shell or interpreter.
 pub fn is_interpreter(path: &Path) -> bool {
-    let name = path
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let name = resolved
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or_default()

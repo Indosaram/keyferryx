@@ -126,13 +126,13 @@ impl<'a> LeaseStateStore<'a> {
             }
             Err(error) => return Err(error.into()),
         };
-        let parsed: StateFile =
-            serde_json::from_slice(&bytes).map_err(|_| LeaseStoreError::Parse)?;
-        let valid =
-            parsed.device_id == identity.device_id().to_string() && parsed.verify(identity).is_ok();
+        let parsed = serde_json::from_slice::<StateFile>(&bytes).ok();
+        let valid = parsed.as_ref().is_some_and(|state| {
+            state.device_id == identity.device_id().to_string() && state.verify(identity).is_ok()
+        });
         let integrity_failed = !valid;
         let state = if valid {
-            parsed
+            parsed.ok_or(LeaseStoreError::IntegrityFailed)?
         } else {
             let mut revoked = fresh_state(identity)?;
             revoked.revoke_all = true;

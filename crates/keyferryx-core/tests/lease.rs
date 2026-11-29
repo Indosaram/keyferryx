@@ -171,9 +171,8 @@ fn tampered_state_file_blocks_all_previously_valid_tokens() {
     let home = tempfile::tempdir().unwrap();
     let (_lease, _store, token) = fixture(&identity, home.path(), "agent-1", 3, DEFAULT_TTL);
     let path = home.path().join("leases.json");
-    let bytes = fs::read(&path).unwrap();
-    let mut tampered = bytes.clone();
-    *tampered.last_mut().unwrap() ^= 1;
+    let original = String::from_utf8(fs::read(&path).unwrap()).unwrap();
+    let tampered = original.replacen('"', "!", 1);
     fs::write(&path, tampered).unwrap();
     let mut reopened = LeaseStateStore::open(home.path(), &identity).unwrap();
     // When

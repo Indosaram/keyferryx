@@ -15,7 +15,8 @@ use zeroize::Zeroizing;
 use crate::audit::{Event, VerifySummary};
 use crate::identity::DeviceId;
 use crate::lease::{
-    revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal, Purpose,
+    is_interpreter, revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal,
+    Purpose,
 };
 use crate::presence::{PresenceError, PresenceMethod};
 use crate::store::{Item, ItemId, ItemKind, SecretString};
@@ -103,11 +104,14 @@ impl Broker {
             None
         };
         let outcome = if approve {
-            self.resolve_approved(context, &info, ttl_override, interpreter_approved, method)?
+            match self.resolve_approved(context, &info, ttl_override, interpreter_approved, method) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    resolve_approval(self, approval_id, Err(BrokerError::InterpreterRefused))?;
+                    return Err(error);
+                }
+            }
         } else {
-            ApprovalOutcome::Rejected { timeout: false }
-        };
-        if !approve {
             self.record(
                 Event::Rejected,
                 &info.principal,
@@ -116,8 +120,14 @@ impl Broker {
                 None,
                 None,
             )?;
+            ApprovalOutcome::Rejected { timeout: false }
+        };
+        resolve_approval(self, approval_id, Ok(outcome))?;
+        if approve {
+            Ok(())
+        } else {
+            Err(BrokerError::Rejected { timeout: false })
         }
-        resolve_approval(self, approval_id, Ok(outcome))
     }
 
     fn resolve_approved(
@@ -131,12 +141,16 @@ impl Broker {
         let approver = method.map(confirmation_method);
         match context {
             Some(mut context) => {
-                if interpreter_approved {
-                    if let Purpose::Exec {
-                        interpreter_approved: flag,
-                        ..
-                    } = &mut context.purpose
-                    {
+                if let Purpose::Exec {
+                    program_path,
+                    interpreter_approved: flag,
+                    ..
+                } = &mut context.purpose
+                {
+                    if is_interpreter(program_path) {
+                        if !interpreter_approved {
+                            return Err(BrokerError::InterpreterRefused);
+                        }
                         *flag = true;
                     }
                 }

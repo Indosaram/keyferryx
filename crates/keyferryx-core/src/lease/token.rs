@@ -44,16 +44,16 @@ fn validate(lease: &Lease) -> Result<(), LeaseError> {
             program_path,
             argv_template,
             env_name,
-            ..
+            interpreter_approved,
         } => {
             let canonical =
                 std::fs::canonicalize(program_path).map_err(|_| LeaseError::NonCanonicalPath)?;
             if canonical != *program_path || !canonical.is_absolute() {
                 return Err(LeaseError::NonCanonicalPath);
             }
-            // Interpreter approval is enforced at spawn time so the agent
-            // receives a stable INTERPRETER_REFUSED result instead of a
-            // generic lease error.
+            if super::is_interpreter(&canonical) && !interpreter_approved {
+                return Err(LeaseError::InterpreterNotApproved);
+            }
             for slot in argv_template {
                 if let super::ArgSlot::Param { name, pattern } = slot {
                     if name.is_empty() || name.len() > super::MAX_PARAM_BYTES {
@@ -106,6 +106,25 @@ pub fn verify(
     expected_principal: &str,
     store: &mut LeaseStateStore<'_>,
 ) -> Result<(), LeaseError> {
+    let lease = verify_readonly(token, now, expected_machine, expected_principal, store)?;
+    store.consume(&lease, now)
+}
+
+/// Checks every lease invariant without consuming a use.
+///
+/// This lets a caller refuse invalid, expired, revoked or overused tokens before
+/// touching any filesystem state that could leak a different failure reason.
+///
+/// # Errors
+/// Returns the first failing scope check: signature, time, machine, principal,
+/// registration, revocation or uses.
+pub fn verify_readonly(
+    token: &str,
+    now: i64,
+    expected_machine: &str,
+    expected_principal: &str,
+    store: &LeaseStateStore<'_>,
+) -> Result<Lease, LeaseError> {
     let lease = decode_verified(token, store)?;
     check_time(&lease, now)?;
     if lease.machine_id != expected_machine {
@@ -114,7 +133,13 @@ pub fn verify(
     if lease.principal != expected_principal {
         return Err(LeaseError::PrincipalMismatch);
     }
-    store.consume(&lease, now)
+    if !store.is_registered(&lease.lease_id) || store.is_blocked(&lease) {
+        return Err(LeaseError::Revoked);
+    }
+    if store.uses(&lease.lease_id) >= lease.max_uses {
+        return Err(LeaseError::MaxUsesExceeded);
+    }
+    Ok(lease)
 }
 
 /// Verifies the token signature and decodes its metadata without consuming a use.

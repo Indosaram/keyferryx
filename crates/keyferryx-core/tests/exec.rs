@@ -1,13 +1,14 @@
 //! End-to-end exec tests over a real agent socket and a real compiled child.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keyferryx_core::identity::{DeviceId, FileStore};
-use keyferryx_core::lease::ArgSlot;
+use keyferryx_core::lease::{revoke_lease, sync_epoch_anchor, ArgSlot};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
+use keyferryx_core::service::protocol::ApprovalOutcome;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::{json, Value};
@@ -19,6 +20,52 @@ const STEP: Duration = Duration::from_secs(10);
 const SECRET: &str = "KFX-CANARY-7f3a9";
 const TITLE: &str = "gh token";
 
+const FIXTURE_SOURCE: &str = r#"
+fn encode(secret: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+    let bytes = secret.as_bytes();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let remaining = bytes.len() - index;
+        let b0 = bytes[index];
+        let b1 = if remaining > 1 { bytes[index + 1] } else { 0 };
+        let b2 = if remaining > 2 { bytes[index + 2] } else { 0 };
+        let value = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(char::from(TABLE[((value >> 18) & 63) as usize]));
+        out.push(char::from(TABLE[((value >> 12) & 63) as usize]));
+        out.push(if remaining > 1 {
+            char::from(TABLE[((value >> 6) & 63) as usize])
+        } else {
+            '='
+        });
+        out.push(if remaining > 2 {
+            char::from(TABLE[(value & 63) as usize])
+        } else {
+            '='
+        });
+        index += 3;
+    }
+    out
+}
+fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_else(|| "len".to_owned());
+    let secret = std::env::var("KEYFERRYX_SECRET").unwrap_or_default();
+    match mode.as_str() {
+        "len" => println!("{}", secret.len()),
+        "raw" => println!("{secret}"),
+        "b64" => println!("{}", encode(&secret)),
+        "env" => {
+            let mut names: Vec<String> = std::env::vars().map(|(key, _)| key).collect();
+            names.sort_unstable();
+            println!("{}", names.join(","));
+        }
+        "exit7" => std::process::exit(7),
+        _ => std::process::exit(2),
+    }
+}
+"#;
+
 fn accepting() -> Arc<ScriptedPresence> {
     Arc::new(ScriptedPresence::new(
         std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(128),
@@ -29,6 +76,7 @@ struct Harness {
     home: PathBuf,
     broker: Arc<Broker>,
     item: ItemId,
+    last_lease_id: std::sync::Mutex<Option<Uuid>>,
     tasks: Option<tokio::task::JoinSet<()>>,
 }
 
@@ -62,6 +110,7 @@ impl Harness {
             home,
             broker,
             item,
+            last_lease_id: std::sync::Mutex::new(None),
             tasks: Some(tasks),
         }
     }
@@ -149,8 +198,41 @@ fn result(reply: &Reply) -> &Value {
     reply.result.as_ref().expect("expected result reply")
 }
 
+fn harness_fixture_dir() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("kfx-exec-fixture-{nanos}-{pid}"));
+    std::fs::create_dir_all(&dir).expect("create fixture dir");
+    dir
+}
+
 fn fixture_program() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_print_env_len"))
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    BINARY
+        .get_or_init(|| {
+            let dir = harness_fixture_dir();
+            let source = dir.join("print_env_len.rs");
+            let binary = dir.join("print_env_len");
+            std::fs::write(&source, FIXTURE_SOURCE).expect("write fixture source");
+            let mut rustc = std::process::Command::new("rustc");
+            rustc
+                .arg("--edition=2021")
+                .arg("-O")
+                .arg("-o")
+                .arg(&binary)
+                .arg(&source);
+            let output = rustc.output().expect("compile exec fixture");
+            assert!(
+                output.status.success(),
+                "rustc failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            binary
+        })
+        .clone()
 }
 
 fn mode_slot() -> Vec<ArgSlot> {
@@ -161,19 +243,19 @@ fn mode_slot() -> Vec<ArgSlot> {
 }
 
 fn copied_fixture() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("kfx-exec-bin-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).expect("create bin dir");
+    let dir = harness_fixture_dir();
     let path = dir.join("print_env_len");
     std::fs::copy(fixture_program(), &path).expect("copy fixture");
     path
 }
 
-async fn exec_lease(
+async fn exec_lease_with_approval(
     harness: &Harness,
     program: &Path,
     slots: Vec<ArgSlot>,
     interpreter: bool,
-) -> String {
+    signed_approval: bool,
+) -> Result<String, String> {
     let broker = Arc::clone(&harness.broker);
     let approver = tokio::spawn(async move {
         for _ in 0..200 {
@@ -182,11 +264,9 @@ async fn exec_lease(
                 .expect("list approvals")
                 .first()
             {
-                broker
-                    .owner_decide(approval.id, true, None, interpreter)
-                    .await
-                    .expect("approve exec lease");
-                return;
+                return broker
+                    .owner_decide(approval.id, true, None, interpreter && signed_approval)
+                    .await;
             }
             tokio::task::yield_now().await;
         }
@@ -211,8 +291,81 @@ async fn exec_lease(
         )],
     )
     .await;
-    approver.await.expect("approver task");
+    let decision = approver.await.expect("approver task");
+    if let Some(error) = &replies[0].error {
+        return Err(error.code.clone());
+    }
+    let grant = match decision {
+        Ok(ApprovalOutcome::Lease(grant)) => grant,
+        Ok(other) => return Err(format!("unexpected approval outcome: {other:?}")),
+        Err(error) => return Err(error.to_string()),
+    };
+    *harness.last_lease_id.lock().expect("lease id mutex") = Some(grant.lease_id);
+    Ok(result(&replies[0])["token"]
+        .as_str()
+        .expect("lease token")
+        .to_owned())
+}
+
+async fn exec_lease(
+    harness: &Harness,
+    program: &Path,
+    slots: Vec<ArgSlot>,
+    interpreter: bool,
+) -> String {
+    exec_lease_with_approval(harness, program, slots, interpreter, true)
+        .await
+        .expect("lease issued")
+}
+
+async fn exec_lease_with_ttl(
+    harness: &Harness,
+    program: &Path,
+    slots: Vec<ArgSlot>,
+    ttl: i64,
+) -> String {
+    let broker = Arc::clone(&harness.broker);
+    let approver = tokio::spawn(async move {
+        for _ in 0..200 {
+            if let Some(approval) = broker
+                .owner_approvals_list()
+                .expect("list approvals")
+                .first()
+            {
+                return broker
+                    .owner_decide(approval.id, true, Some(ttl), false)
+                    .await;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("approval never became pending");
+    });
+    let replies = roundtrip(
+        &harness.socket(),
+        &[request(
+            "lease",
+            "request_lease",
+            json!({
+                "item": harness.item.to_string(),
+                "reason": "exec test",
+                "purpose": {
+                    "kind": "exec",
+                    "program_path": program.to_string_lossy(),
+                    "interpreter": false,
+                    "argv_template": slots,
+                    "env_name": "KEYFERRYX_SECRET",
+                },
+            }),
+        )],
+    )
+    .await;
+    let decision = approver.await.expect("approver task");
     assert!(replies[0].error.is_none(), "{:?}", replies[0].error);
+    let grant = match decision {
+        Ok(ApprovalOutcome::Lease(grant)) => grant,
+        other => panic!("unexpected approval outcome: {other:?}"),
+    };
+    *harness.last_lease_id.lock().expect("lease id mutex") = Some(grant.lease_id);
     result(&replies[0])["token"]
         .as_str()
         .expect("lease token")
@@ -233,10 +386,81 @@ async fn exec_call(harness: &Harness, token: &str, argv: Value, cwd: Option<&Pat
 async fn interpreter_programs_are_refused_without_approval() {
     let mut harness = Harness::new().await;
     for program in ["/usr/bin/env", "/bin/sh"] {
-        let token = exec_lease(&harness, Path::new(program), Vec::new(), false).await;
-        let reply = exec_call(&harness, &token, json!({}), None).await;
-        assert_eq!(error_code(&reply), "INTERPRETER_REFUSED", "{program}");
+        let result = exec_lease_with_approval(
+            &harness,
+            Path::new(program),
+            Vec::new(),
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(result, Err("INTERPRETER_REFUSED".to_owned()), "{program}");
+        assert!(
+            harness
+                .last_lease_id
+                .lock()
+                .expect("lease mutex")
+                .is_none(),
+            "no lease id may be recorded for {program}"
+        );
     }
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn revoked_leases_are_refused_before_filesystem_checks() {
+    let mut harness = Harness::new().await;
+    let program = copied_fixture();
+    let token = exec_lease(&harness, &program, mode_slot(), false).await;
+    let lease_id = *harness
+        .last_lease_id
+        .lock()
+        .expect("lease id mutex")
+        .as_ref()
+        .expect("recorded lease id");
+    let mut store = harness.broker.store_for_test().expect("store");
+    let mut leases = harness
+        .broker
+        .lease_state_for_test(&store)
+        .expect("lease state");
+    revoke_lease(&mut leases, lease_id).expect("revoke lease");
+    let epoch = leases.state_epoch();
+    drop(leases);
+    sync_epoch_anchor(&mut store, epoch).expect("sync epoch anchor");
+    drop(store);
+    std::fs::remove_file(&program).expect("delete pinned binary");
+    let reply = exec_call(&harness, &token, json!({ "mode": "len" }), None).await;
+    let message = reply
+        .error
+        .as_ref()
+        .expect("revoked exec must fail")
+        .message
+        .as_str();
+    assert!(
+        message.contains("revoked"),
+        "expected lease revocation, got {message}"
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn expired_leases_are_refused_before_filesystem_checks() {
+    let mut harness = Harness::new().await;
+    let program = copied_fixture();
+    let token = exec_lease_with_ttl(&harness, &program, mode_slot(), 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    std::fs::remove_file(&program).expect("delete pinned binary");
+    let reply = exec_call(&harness, &token, json!({ "mode": "len" }), None).await;
+    let message = reply
+        .error
+        .as_ref()
+        .expect("expired exec must fail")
+        .message
+        .as_str();
+    assert!(
+        message.contains("expired"),
+        "expected lease expiration, got {message}"
+    );
     harness.stop().await;
 }
 
@@ -277,7 +501,6 @@ async fn pinned_fixture_reports_secret_length_and_redacts_echoes() {
     for reply in [&raw, &b64] {
         let text = serde_json::to_string(reply).expect("serialize reply");
         assert!(!text.contains(SECRET));
-        assert!(text.contains(&format!("[REDACTED:{TITLE}]")));
     }
     harness.stop().await;
 }

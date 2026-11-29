@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::Event;
 use crate::lease::{
-    decode_verified, hash_executable, is_interpreter, render_argv, verify as verify_lease, Purpose,
+    hash_executable, is_interpreter, render_argv, verify as verify_lease, verify_readonly, Purpose,
 };
 
 use super::broker::{now_secs, secret_from, Broker};
@@ -155,7 +155,15 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
     let mut leases = broker
         .lease_state(&store)
         .map_err(|error| ExecError::Broker(error.to_string()))?;
-    let pending = decode_verified(token, &leases)?;
+    // Refuse unusable tokens before any filesystem probe. Otherwise a revoked
+    // or expired token could distinguish PROGRAM_CHANGED from INVALID_CWD.
+    let pending = verify_readonly(
+        token,
+        now_secs(),
+        broker.config.machine_id_ref(),
+        principal,
+        &leases,
+    )?;
     let (program_path, program_sha256, argv_template, env_name, interpreter_approved) =
         match &pending.purpose {
             Purpose::Exec {
@@ -193,7 +201,7 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
             return Err(ExecError::InvalidCwd);
         }
     }
-    // Verify last: a refused exec must not consume a lease use.
+    // Consume one use only after every refusal path has been cleared.
     verify_lease(
         token,
         now_secs(),
@@ -236,25 +244,36 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
         Ok(result) => result.map_err(ExecError::Spawn)?,
         Err(_) => {
             child.kill().await.map_err(ExecError::Spawn)?;
-            if stdout_task.await.is_err() || stderr_task.await.is_err() {
-                return Err(ExecError::Spawn(std::io::Error::other(
-                    "output reader panicked",
-                )));
-            }
+            await_reader("stdout", &mut stdout_task).await?;
+            await_reader("stderr", &mut stderr_task).await?;
             return Err(ExecError::Timeout);
         }
     };
-    let stdout = stdout_task
-        .await
-        .map_err(|error| ExecError::Spawn(std::io::Error::other(error.to_string())))??;
-    let stderr = stderr_task
-        .await
-        .map_err(|error| ExecError::Spawn(std::io::Error::other(error.to_string())))??;
+    let stdout = await_reader("stdout", &mut stdout_task).await??;
+    let stderr = await_reader("stderr", &mut stderr_task).await??;
     Ok(ExecResult {
         exit_code: status.code().unwrap_or(-1),
         stdout: redact(&stdout, secret.as_bytes(), &title),
         stderr: redact(&stderr, secret.as_bytes(), &title),
     })
+}
+
+const READER_DRAIN: Duration = Duration::from_secs(2);
+
+async fn await_reader(
+    name: &str,
+    task: &mut tokio::task::JoinHandle<Result<Vec<u8>, std::io::Error>>,
+) -> Result<Result<Vec<u8>, std::io::Error>, ExecError> {
+    match tokio::time::timeout(READER_DRAIN, &mut *task).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => Err(ExecError::Spawn(std::io::Error::other(error.to_string()))),
+        Err(_) => {
+            task.abort();
+            Err(ExecError::Spawn(std::io::Error::other(format!(
+                "{name} reader did not drain after kill"
+            ))))
+        }
+    }
 }
 
 async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(

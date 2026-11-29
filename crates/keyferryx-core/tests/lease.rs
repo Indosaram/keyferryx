@@ -8,8 +8,8 @@ use keyferryx_core::{
     lease::{
         anchored_min_epoch, hash_executable, is_interpreter, issue, open_anchored, render_argv,
         revoke_all, revoke_item, revoke_lease, revoke_principal, sync_epoch_anchor, verify,
-        ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError, LeaseInput, LeasePurpose,
-        LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
+        verify_readonly, ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError, LeaseInput,
+        LeasePurpose, LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
     },
     store::Store,
 };
@@ -56,6 +56,91 @@ fn fixture<'a>(
 
 fn vault<'a>(home: &Path, id: &'a Identity) -> Store<'a> {
     Store::open(home, id, &[id.recipient()]).unwrap()
+}
+
+#[test]
+fn issue_refuses_unapproved_interpreter_purpose() {
+    // Given
+    let program = fs::canonicalize("/bin/sh")
+        .unwrap_or_else(|_| Path::new("/bin/sh").to_path_buf());
+    // When
+    let result = LeasePurpose::exec(ExecLeaseInput {
+        program_path: program,
+        argv_template: vec![],
+        env_name: "TOKEN".to_owned(),
+        interpreter_approved: false,
+    });
+    // Then
+    assert!(matches!(result, Err(LeaseError::InterpreterNotApproved)));
+}
+
+#[test]
+fn verify_readonly_checks_every_invariant_without_consuming() {
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (lease, mut store, token) = fixture(&identity, home.path(), "agent-1", 1, DEFAULT_TTL);
+    revoke_lease(&mut store, lease.lease_id).unwrap();
+    // When
+    let result = verify_readonly(&token, NOW, "machine-a", "agent-1", &store);
+    // Then
+    assert!(matches!(result, Err(LeaseError::Revoked)));
+    assert_eq!(store.uses(&lease.lease_id), 0);
+}
+
+#[test]
+fn verify_readonly_accepts_a_live_lease_without_consuming() {
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (lease, store, token) = fixture(&identity, home.path(), "agent-1", 1, DEFAULT_TTL);
+    // When
+    let result = verify_readonly(&token, NOW, "machine-a", "agent-1", &store);
+    let verified = result.expect("live lease");
+    // Then
+    assert_eq!(verified.lease_id, lease.lease_id);
+    assert_eq!(store.uses(&lease.lease_id), 0);
+}
+
+#[test]
+fn verify_readonly_rejects_overused_leases() {
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (_lease, mut store, token) = fixture(&identity, home.path(), "agent-1", 1, DEFAULT_TTL);
+    verify(&token, NOW, "machine-a", "agent-1", &mut store).unwrap();
+    // When
+    let result = verify_readonly(&token, NOW, "machine-a", "agent-1", &store);
+    // Then
+    assert!(matches!(result, Err(LeaseError::MaxUsesExceeded)));
+}
+
+#[test]
+fn verify_readonly_rejects_wrong_principal_and_machine() {
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (_lease, store, token) = fixture(&identity, home.path(), "agent-1", 2, DEFAULT_TTL);
+    // When
+    let machine = verify_readonly(&token, NOW, "machine-b", "agent-1", &store);
+    let principal = verify_readonly(&token, NOW, "machine-a", "agent-2", &store);
+    // Then
+    assert!(matches!(machine, Err(LeaseError::MachineMismatch)));
+    assert!(matches!(principal, Err(LeaseError::PrincipalMismatch)));
+}
+
+#[test]
+fn verify_readonly_rejects_expired_and_clock_skewed_leases() {
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (_lease, store, token) = fixture(&identity, home.path(), "agent-1", 2, 60);
+    // When
+    let expired = verify_readonly(&token, NOW + 60, "machine-a", "agent-1", &store);
+    let skewed = verify_readonly(&token, NOW - 61, "machine-a", "agent-1", &store);
+    // Then
+    assert!(matches!(expired, Err(LeaseError::Expired)));
+    assert!(matches!(skewed, Err(LeaseError::ClockSkew)));
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use keyferryx_core::identity::{load_for_broker, Identity};
 use keyferryx_core::identity::{DeviceId, FileStore, MemoryStore};
+use keyferryx_core::lease::{LeaseError, LeasePurpose};
 #[cfg(target_os = "linux")]
 use keyferryx_core::policy::apply_policy_toml;
 #[cfg(unix)]
@@ -26,6 +27,19 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::time::timeout;
 
 const STEP: Duration = Duration::from_secs(5);
+
+#[test]
+fn unapproved_interpreter_lease_issue_is_refused() {
+    // Given a pinned shell with no explicit owner acknowledgement.
+    let result = LeasePurpose::exec(keyferryx_core::lease::ExecLeaseInput {
+        program_path: PathBuf::from("/bin/sh"),
+        argv_template: vec![],
+        env_name: "KEYFERRYX_SECRET".to_owned(),
+        interpreter_approved: false,
+    });
+    // When / Then issuance itself refuses the purpose.
+    assert!(matches!(result, Err(LeaseError::InterpreterNotApproved)));
+}
 
 fn accepting() -> Arc<ScriptedPresence> {
     Arc::new(ScriptedPresence::new(

@@ -29,6 +29,7 @@ pub fn error_code(error: &BrokerError) -> &'static str {
         BrokerError::Unsupported => "UNSUPPORTED",
         BrokerError::Denied => "DENIED",
         BrokerError::Rejected { .. } => "REJECTED",
+        BrokerError::InterpreterRefused => "INTERPRETER_REFUSED",
         BrokerError::Presence(error) => broker::presence_error_code(error),
         BrokerError::Identity(_) => "IDENTITY_FAILED",
         BrokerError::Store(_) => "STORE_FAILED",

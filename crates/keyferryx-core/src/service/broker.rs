@@ -53,6 +53,8 @@ pub enum BrokerError {
     Denied,
     #[error("approval rejected")]
     Rejected { timeout: bool },
+    #[error("interpreter execution was not approved")]
+    InterpreterRefused,
     #[error("user presence failed: {0}")]
     Presence(PresenceError),
     #[error("identity failure: {0}")]
@@ -372,6 +374,25 @@ impl Broker {
         store: &Store<'_>,
     ) -> Result<LeaseStateStore<'_>, BrokerError> {
         Ok(open_anchored(&self.home, &self.identity, store)?)
+    }
+
+    /// Test seam for revoking a lease through the same signed state file.
+    ///
+    /// # Errors
+    /// Returns a store or lease-state failure.
+    pub fn store_for_test(&self) -> Result<Store<'_>, BrokerError> {
+        self.store()
+    }
+
+    /// Test seam for opening the broker's signed lease state.
+    ///
+    /// # Errors
+    /// Returns a store or lease-state failure.
+    pub fn lease_state_for_test<'a>(
+        &self,
+        store: &'a Store<'_>,
+    ) -> Result<LeaseStateStore<'_>, BrokerError> {
+        self.lease_state(store)
     }
 
     pub(crate) fn audit(&self) -> Result<MutexGuard<'_, Audit>, BrokerError> {
@@ -718,12 +739,22 @@ pub fn parse_purpose(
             let path = PathBuf::from(program_path);
             let canonical = std::fs::canonicalize(&path)
                 .map_err(|_| crate::lease::LeaseError::NonCanonicalPath)?;
-            crate::lease::LeasePurpose::exec(crate::lease::ExecLeaseInput {
+            // The wire flag only helps validate the purpose; it is cleared so
+            // only owner_decide can set the signed interpreter approval.
+            let mut purpose = crate::lease::LeasePurpose::exec(crate::lease::ExecLeaseInput {
                 program_path: canonical,
                 argv_template: argv_template.clone(),
                 env_name: env_name.clone(),
                 interpreter_approved: *interpreter,
-            })?
+            })?;
+            if let Purpose::Exec {
+                interpreter_approved,
+                ..
+            } = &mut purpose
+            {
+                *interpreter_approved = false;
+            }
+            purpose
         }
         WirePurpose::Http {
             host_allow,

@@ -221,6 +221,11 @@ impl<'a> LeaseStateStore<'a> {
             .map_or(0, |record| record.uses)
     }
 
+    /// True when this lease is blocked by revocation or failed state integrity.
+    pub fn is_blocked(&self, lease: &Lease) -> bool {
+        self.integrity_failed || self.state.blocked(lease)
+    }
+
     /// True when this lease id was revoked or state failed integrity.
     pub fn is_revoked(&self, lease_id: &Uuid) -> bool {
         if self.integrity_failed {
@@ -248,7 +253,7 @@ impl<'a> LeaseStateStore<'a> {
             return Err(LeaseError::Revoked);
         }
         check_time(lease, now)?;
-        if !self.is_registered(&lease.lease_id) || self.state.blocked(lease) {
+        if !self.is_registered(&lease.lease_id) || self.is_blocked(lease) {
             return Err(LeaseError::Revoked);
         }
         let record = self

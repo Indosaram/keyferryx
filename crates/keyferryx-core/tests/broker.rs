@@ -37,7 +37,7 @@ impl Harness {
     fn with_presence(presence: Arc<ScriptedPresence>) -> Self {
         let home = std::env::temp_dir().join(format!("kfx-broker-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
-        let store = Arc::new(FileStore::new(home.clone()).expect("file identity store"));
+        let store = Arc::new(FileStore::new(&home).expect("file identity store"));
         let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
             .approval_timeout(Duration::from_millis(500))
             .presence_timeout(Duration::from_millis(500))
@@ -196,7 +196,7 @@ async fn logging_never_contains_secrets() {
 #[tokio::test]
 async fn single_writer_lock_is_exclusive() {
     let harness = Harness::new();
-    let store = Arc::new(FileStore::new(harness.home.clone()).expect("file identity store"));
+    let store = Arc::new(FileStore::new(&harness.home).expect("file identity store"));
     let config = BrokerConfig::new(harness.home.clone(), DeviceId::new(), store);
     assert!(matches!(
         Broker::start(config, accepting()),
@@ -208,7 +208,7 @@ async fn single_writer_lock_is_exclusive() {
 async fn shutdown_releases_writer_lock() {
     let harness = Harness::new();
     harness.broker.shutdown().await.expect("shutdown");
-    let store = Arc::new(FileStore::new(harness.home.clone()).expect("file identity store"));
+    let store = Arc::new(FileStore::new(&harness.home).expect("file identity store"));
     let config = BrokerConfig::new(harness.home.clone(), DeviceId::new(), store);
     assert!(Broker::start(config, accepting()).is_ok());
 }

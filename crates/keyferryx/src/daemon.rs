@@ -62,7 +62,13 @@ async fn shutdown_signal() -> Result<tokio::sync::mpsc::Receiver<()>, Box<dyn st
 
 fn choose_presence() -> Arc<dyn Presence> {
     if std::env::var_os("KEYFERRYX_PRESENCE_HELPER").is_some() {
-        Arc::new(HelperPresence)
+        match std::env::current_exe() {
+            Ok(executable) => Arc::new(HelperPresence::new(&executable)),
+            Err(error) => {
+                eprintln!("could not resolve helper executable, using OS presence: {error}");
+                Arc::new(OsPresence)
+            }
+        }
     } else {
         Arc::new(OsPresence)
     }

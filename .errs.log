@@ -1,11 +1,32 @@
-omarchy: cores=12 load=10.14 freeRAM=7G/min=8G freeDisk=432G/min=15G builds=2 idle=0
-omarchy2: cores=12 load=0.08 freeRAM=11G/min=8G freeDisk=91G/min=15G builds=0 idle=1
-nirvana-build: cores=16 load=1.01 freeRAM=27G/min=8G freeDisk=0G/min=15G builds=0 idle=0
+omarchy: cores=12 load=13.42 freeRAM=7G/min=8G freeDisk=432G/min=15G builds=2 idle=0
+omarchy2: cores=12 load=0.25 freeRAM=11G/min=8G freeDisk=91G/min=15G builds=0 idle=1
+nirvana-build: cores=16 load=1.00 freeRAM=27G/min=8G freeDisk=0G/min=15G builds=0 idle=0
 vultr-build: cores=6 load=0.00 freeRAM=14G/min=8G freeDisk=34G/min=15G builds=1 idle=0
-maho-win: cores=12 load=0.12 freeRAM=20G/min=8G freeDisk=12G/min=15G builds=0 idle=0
+maho-win: cores=12 load=0.48 freeRAM=20G/min=8G freeDisk=12G/min=15G builds=0 idle=0
 instabox: cores=4 load=0.00 freeRAM=7G/min=4G freeDisk=2G/min=3G builds=0 idle=0
 salad: not a shell target (SaladCloud org; 46 of quota free) - listed for reference, never auto-picked
-maho-mac: cores=12 load=1.97 freeRAM=5G/min=4G freeDisk=21G/min=12G builds=0 idle=1
-build-remote: omarchy2 (ssh-unix) <- 'sh' '-c' 'export PATH="$HOME/.cargo/bin:$PATH"; export TMPDIR="$HOME/.cache/vtmp"; cd ~/code/keyferryx; git fetch -q origin; git checkout -q -f --detach 9b3b933; export KEYFERRYX_ALLOW_FILE_IDENTITY=1; cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | grep -E "^(crates|error)" | head -40'
-crates/keyferryx-core/src/service/broker.rs:333:33: error: hiding a lifetime that's elided elsewhere is confusing: the lifetime is elided here
-error: could not compile `keyferryx-core` (lib) due to 1 previous error
+maho-mac: cores=12 load=2.11 freeRAM=6G/min=4G freeDisk=21G/min=12G builds=0 idle=1
+build-remote: omarchy2 (ssh-unix) <- 'sh' '-c' 'export PATH="$HOME/.cargo/bin:$PATH"; export TMPDIR="$HOME/.cache/vtmp"; cd ~/code/keyferryx; git fetch -q origin; git checkout -q -f --detach 012a6da; export KEYFERRYX_ALLOW_FILE_IDENTITY=1; cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | grep -E "^(crates|error)" | head -40; echo CLIPPY_DONE; cargo fmt --all --check'
+crates/keyferryx/src/daemon.rs:10:24: error[E0432]: unresolved imports `keyferryx_core::service::device_id`, `keyferryx_core::service::identity_store`: no `device_id` in `service`, no `identity_store` in `service`, help: a similar name exists in the module: `identity_broker`
+crates/keyferryx/src/daemon.rs:65:18: error[E0423]: expected value, found struct `HelperPresence`
+crates/keyferryx-core/tests/broker.rs:40:45: error[E0308]: mismatched types: expected `&Path`, found `PathBuf`
+error: could not compile `keyferryx` (bin "keyferryx") due to 2 previous errors
+error: could not compile `keyferryx` (bin "keyferryx" test) due to 2 previous errors
+crates/keyferryx-core/tests/broker.rs:199:41: error[E0308]: mismatched types: expected `&Path`, found `PathBuf`
+crates/keyferryx-core/tests/broker.rs:211:41: error[E0308]: mismatched types: expected `&Path`, found `PathBuf`
+error: could not compile `keyferryx-core` (test "broker") due to 3 previous errors
+CLIPPY_DONE
+Diff in /home/indo/code/keyferryx/crates/keyferryx-core/tests/broker.rs:18:
+ }
+ 
+ fn denying() -> Arc<ScriptedPresence> {
+[31m-    Arc::new(ScriptedPresence::new(std::iter::repeat_with(|| {
+(B[m[31m-        Err(PresenceError::Denied)
+(B[m[31m-    })
+(B[m[31m-    .take(64)))
+(B[m[32m+    Arc::new(ScriptedPresence::new(
+(B[m[32m+        std::iter::repeat_with(|| Err(PresenceError::Denied)).take(64),
+(B[m[32m+    ))
+(B[m }
+ 
+ struct Harness {

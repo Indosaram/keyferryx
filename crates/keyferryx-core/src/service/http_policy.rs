@@ -51,10 +51,12 @@ pub(crate) fn check_headers(
 
 fn valid_header(name: &str, value: &str) -> bool {
     !name.is_empty()
-        && name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!')
-        })
-        && !value.bytes().any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!'))
+        && !value
+            .bytes()
+            .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
 }
 
 /// Checks the scheme and host of one URL against the lease allowlist.
@@ -155,7 +157,9 @@ pub fn error_code(error: &HttpError) -> &'static str {
 
 /// Encodes the secret as URL-safe base64 without padding for lease decoding.
 pub(crate) fn decode_lease_payload(payload: &str) -> Option<Vec<u8>> {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).ok()
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()
 }
 
 #[cfg(test)]

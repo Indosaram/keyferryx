@@ -33,12 +33,11 @@ impl Harness {
         std::fs::create_dir_all(&home).expect("create home");
         let store = Arc::new(FileStore::new(&home).expect("file identity store"));
         let device = DeviceId::new();
-        let config = BrokerConfig::new(home.clone(), device, store)
-            .machine_id("test-machine".to_owned());
-        let presence = Arc::new(ScriptedPresence::new(std::iter::repeat_with(|| {
-            Ok(PresenceMethod::Scripted)
-        })
-        .take(64)));
+        let config =
+            BrokerConfig::new(home.clone(), device, store).machine_id("test-machine".to_owned());
+        let presence = Arc::new(ScriptedPresence::new(
+            std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(64),
+        ));
         let broker = Broker::start(config, presence).expect("broker start");
         Self { home, broker }
     }
@@ -331,10 +330,7 @@ async fn redirect_to_disallowed_host_is_refused_before_contact() {
 async fn oversized_response_is_refused() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_bytes(vec![b'x'; 10 * 1024 * 1024 + 1]),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; 10 * 1024 * 1024 + 1]))
         .expect(1)
         .mount(&server)
         .await;
@@ -360,12 +356,8 @@ fn wildcard_allow_matches_only_subdomains() {
         "api.example.com",
         &allow
     ));
-    assert!(!keyferryx_core::service::http_policy::host_allowed_for_test(
-        "example.com",
-        &allow
-    ));
-    assert!(!keyferryx_core::service::http_policy::host_allowed_for_test(
-        "evil-example.com",
-        &allow
-    ));
+    assert!(!keyferryx_core::service::http_policy::host_allowed_for_test("example.com", &allow));
+    assert!(
+        !keyferryx_core::service::http_policy::host_allowed_for_test("evil-example.com", &allow)
+    );
 }

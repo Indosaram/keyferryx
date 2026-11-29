@@ -45,6 +45,7 @@ fn validate(lease: &Lease) -> Result<(), LeaseError> {
             argv_template,
             env_name,
             interpreter_approved,
+            ..
         } => {
             let canonical =
                 std::fs::canonicalize(program_path).map_err(|_| LeaseError::NonCanonicalPath)?;

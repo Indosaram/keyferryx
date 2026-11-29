@@ -238,8 +238,8 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
         .stderr
         .take()
         .ok_or_else(|| ExecError::Spawn(std::io::Error::other("stderr pipe unavailable")))?;
-    let stdout_task = tokio::spawn(async move { read_bounded(&mut stdout).await });
-    let stderr_task = tokio::spawn(async move { read_bounded(&mut stderr).await });
+    let mut stdout_task = tokio::spawn(async move { read_bounded(&mut stdout).await });
+    let mut stderr_task = tokio::spawn(async move { read_bounded(&mut stderr).await });
     let status = match tokio::time::timeout(DEFAULT_EXEC_TIMEOUT, child.wait()).await {
         Ok(result) => result.map_err(ExecError::Spawn)?,
         Err(_) => {

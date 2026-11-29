@@ -1,2 +1,5 @@
 /target
 .errs.log
+
+.remote-verify.log
+.remote-verify-sbx.log

@@ -8,7 +8,7 @@ use keyferryx_core::identity::{DeviceId, FileStore};
 use keyferryx_core::lease::{revoke_lease, sync_epoch_anchor, ArgSlot};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
-use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
+use keyferryx_core::service::{Broker, BrokerConfig, BrokerError, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -21,7 +21,7 @@ const TITLE: &str = "gh token";
 
 const FIXTURE_SOURCE: &str = r#"
 fn encode(secret: &str) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = secret.as_bytes();
     let mut out = String::new();
     let mut index = 0;
@@ -290,13 +290,17 @@ async fn exec_lease_with_approval(
         )],
     )
     .await;
-    approver
-        .await
-        .expect("approver task")
-        .expect("owner decision");
+    let decision = approver.await.expect("approver task");
     if let Some(error) = &replies[0].error {
-        return Err(error.code.clone());
+        if let Err(BrokerError::InterpreterRefused) = decision {
+            return Err(error.code.clone());
+        }
+        return Err(format!(
+            "unexpected error: {} / {:?}",
+            error.code, decision
+        ));
     }
+    decision.expect("owner decision");
     let lease_id: Uuid =
         serde_json::from_value(result(&replies[0])["lease_id"].clone()).expect("lease id");
     *harness.last_lease_id.lock().expect("lease id mutex") = Some(lease_id);

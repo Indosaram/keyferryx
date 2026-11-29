@@ -90,6 +90,8 @@ impl McpAgentClient for BrokerClient {
 
 struct Harness {
     broker: Arc<Broker>,
+    /// Keeps the temp home (and its `agent.sock`) alive for the test.
+    _home: Arc<tempfile::TempDir>,
     tasks: tokio::task::JoinSet<()>,
 }
 
@@ -113,6 +115,7 @@ impl Harness {
             .expect("listeners");
         Self {
             broker,
+            _home: home,
             tasks: listeners,
         }
     }

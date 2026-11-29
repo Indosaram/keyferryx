@@ -103,4 +103,3 @@ fn convert_entry(entry: &Entry, group_names: &[String]) -> Result<ImportedItem, 
 fn field<'a>(entry: &'a Entry, key: &str) -> Option<&'a str> {
     entry.fields.get(key).map(Value::get).map(String::as_str)
 }
-

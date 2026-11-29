@@ -216,7 +216,7 @@ fn decrypt_payload(
         .map_err(|error| ImportError::Decrypt(error.to_string()))?;
     verifier.update(format!("{header}|{ciphertext}").as_bytes());
     let actual = verifier.finalize().into_bytes();
-    if actual != expected_array {
+    if actual.as_slice() != expected.as_slice() {
         return Err(ImportError::Decrypt("MAC verification failed".to_owned()));
     }
     let bytes = BASE64

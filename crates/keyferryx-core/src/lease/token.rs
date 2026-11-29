@@ -5,25 +5,109 @@ use ed25519_dalek::{Signature, Verifier};
 
 use crate::identity::Identity;
 
-use super::{state::check_time, Lease, LeaseError, LeaseStateStore};
+use super::{
+    state::check_time, validate_http, HttpPurpose, Lease, LeaseError, LeaseStateStore, Purpose,
+    MAX_TTL,
+};
 
 /// Encodes a token as `base64url(postcard(lease)).base64url(signature)`.
 ///
+/// Validates the whole lease before signing, then registers the lease id so a
+/// later state-file reset cannot turn a valid token into an orphan.
+///
 /// # Errors
-/// Returns [`LeaseError::MalformedToken`] when serialization fails.
-pub fn issue(identity: &Identity, lease: &Lease) -> Result<String, LeaseError> {
+/// Returns a validation error, [`LeaseError::MalformedToken`] or a persistence error.
+pub fn issue(
+    identity: &Identity,
+    lease: &Lease,
+    state: &mut LeaseStateStore<'_>,
+) -> Result<String, LeaseError> {
+    validate(lease)?;
     let payload = postcard::to_allocvec(lease).map_err(|_| LeaseError::MalformedToken)?;
     let encoded = URL_SAFE_NO_PAD.encode(payload);
     let signature = URL_SAFE_NO_PAD.encode(identity.sign(encoded.as_bytes()).to_bytes());
+    state.register(lease.lease_id)?;
     Ok(format!("{encoded}.{signature}"))
 }
 
-/// Alias for [`issue`] used by broker callers.
+/// Registers the lease before issuance, keeping the token payload unchanged.
 ///
 /// # Errors
-/// Returns [`LeaseError::MalformedToken`] when serialization fails.
-pub fn issue_token(identity: &Identity, lease: &Lease) -> Result<String, LeaseError> {
-    issue(identity, lease)
+/// Returns a validation or persistence error.
+pub fn issue_and_record(
+    identity: &Identity,
+    lease: &Lease,
+    state: &mut LeaseStateStore<'_>,
+) -> Result<String, LeaseError> {
+    issue(identity, lease, state)
+}
+
+/// Validates every field that a hand-constructed `Lease` could forge.
+fn validate(lease: &Lease) -> Result<(), LeaseError> {
+    let ttl = lease.expires_at.saturating_sub(lease.issued_at);
+    Lease::validate_ttl(ttl)?;
+    if lease.expires_at <= lease.issued_at || ttl > MAX_TTL {
+        return Err(LeaseError::InvalidTtl(ttl));
+    }
+    if lease.max_uses == 0 {
+        return Err(LeaseError::InvalidMaxUses);
+    }
+    match &lease.purpose {
+        Purpose::Exec {
+            program_path,
+            argv_template,
+            env_name,
+            interpreter_approved,
+            ..
+        } => {
+            let canonical = std::fs::canonicalize(program_path)
+                .map_err(|_| LeaseError::NonCanonicalPath)?;
+            if canonical != *program_path || !canonical.is_absolute() {
+                return Err(LeaseError::NonCanonicalPath);
+            }
+            if super::is_interpreter(&canonical) && !interpreter_approved {
+                return Err(LeaseError::InterpreterNotApproved);
+            }
+            for slot in argv_template {
+                if let super::ArgSlot::Param { name, pattern } = slot {
+                    if name.is_empty() || name.len() > super::MAX_PARAM_BYTES {
+                        return Err(LeaseError::InvalidParamName(name.clone()));
+                    }
+                    let anchored = format!("^(?:{pattern})$");
+                    regex::Regex::new(&anchored)
+                        .map_err(|_| LeaseError::InvalidPattern(pattern.clone()))?;
+                }
+            }
+            if env_name.is_empty()
+                || !env_name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return Err(LeaseError::InvalidEnvName(env_name.clone()));
+            }
+        }
+        Purpose::Http {
+            host_allow,
+            header_name,
+            scheme_prefix,
+        } => validate_http(host_allow, header_name, scheme_prefix.as_deref())?,
+        Purpose::BrowserFill { origin } => {
+            if origin.is_empty()
+                || !origin.contains("://")
+                || origin
+                    .bytes()
+                    .any(|byte| byte <= 0x20 || byte == 0x7f)
+            {
+                return Err(LeaseError::NonCanonicalPath);
+            }
+        }
+        Purpose::SshAskpass { host } => {
+            if host.is_empty() || host.bytes().any(|byte| byte <= 0x20 || byte == 0x7f) {
+                return Err(LeaseError::EmptyHostAllowlist);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Verifies a token, applies all scope checks and consumes one use atomically.

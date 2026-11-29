@@ -31,6 +31,9 @@ pub enum LeaseStoreError {
     /// State was loaded in fail-safe mode and cannot be persisted.
     #[error("lease state integrity failed; all leases are revoked")]
     IntegrityFailed,
+    /// The state epoch cannot be advanced any further.
+    #[error("lease state epoch exhausted")]
+    EpochOverflow,
 }
 
 impl From<io::Error> for LeaseStoreError {
@@ -40,8 +43,10 @@ impl From<io::Error> for LeaseStoreError {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StateFile {
     device_id: String,
+    state_epoch: u64,
     records: Vec<StateRecord>,
     revoked_principals: BTreeSet<String>,
     revoked_items: BTreeSet<String>,
@@ -87,6 +92,7 @@ impl StateFile {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StateRecord {
     lease_id: Uuid,
     uses: u32,
@@ -103,11 +109,25 @@ pub struct LeaseStateStore<'a> {
 }
 
 impl<'a> LeaseStateStore<'a> {
-    /// Loads `<home>/leases.json`, failing closed to revoke-all on corruption.
+    /// Loads `<home>/leases.json` without an epoch anchor.
     ///
     /// # Errors
     /// Returns I/O failures other than a missing file.
     pub fn open(home: &Path, identity: &'a Identity) -> Result<Self, LeaseStoreError> {
+        Self::open_with_min_epoch(home, identity, 0)
+    }
+
+    /// Loads `<home>/leases.json`, refusing epochs below `min_epoch`.
+    ///
+    /// A stale signed snapshot is treated as integrity failure and revokes all.
+    ///
+    /// # Errors
+    /// Returns I/O failures other than a missing file.
+    pub fn open_with_min_epoch(
+        home: &Path,
+        identity: &'a Identity,
+        min_epoch: u64,
+    ) -> Result<Self, LeaseStoreError> {
         fs::create_dir_all(home)?;
         let path = home.join("leases.json");
         let bytes = match fs::read(&path) {
@@ -128,7 +148,9 @@ impl<'a> LeaseStateStore<'a> {
         };
         let parsed = serde_json::from_slice::<StateFile>(&bytes).ok();
         let valid = parsed.as_ref().is_some_and(|state| {
-            state.device_id == identity.device_id().to_string() && state.verify(identity).is_ok()
+            state.device_id == identity.device_id().to_string()
+                && state.state_epoch >= min_epoch
+                && state.verify(identity).is_ok()
         });
         let integrity_failed = !valid;
         let state = if valid {
@@ -147,9 +169,47 @@ impl<'a> LeaseStateStore<'a> {
         })
     }
 
-    /// True when load detected a parse or signature failure.
+    /// True when load detected a parse, signature or stale-epoch failure.
     pub const fn integrity_failed(&self) -> bool {
         self.integrity_failed
+    }
+
+    /// Monotonic epoch of the signed state; increases on every mutation.
+    pub const fn state_epoch(&self) -> u64 {
+        self.state.state_epoch
+    }
+
+    /// Registers a newly issued lease id so future verify calls know it.
+    ///
+    /// # Errors
+    /// Returns a persistence error when the signed state cannot be written.
+    pub fn register(&mut self, lease_id: Uuid) -> Result<(), LeaseStoreError> {
+        if self.integrity_failed {
+            return Err(LeaseStoreError::IntegrityFailed);
+        }
+        if !self
+            .state
+            .records
+            .iter()
+            .any(|record| record.lease_id == lease_id)
+        {
+            self.state.records.push(StateRecord {
+                lease_id,
+                uses: 0,
+                revoked: false,
+            });
+        }
+        self.save()
+    }
+
+    /// True when this lease id is registered in the signed state.
+    pub fn is_registered(&self, lease_id: &Uuid) -> bool {
+        !self.integrity_failed
+            && self
+                .state
+                .records
+                .iter()
+                .any(|record| &record.lease_id == lease_id)
     }
 
     /// Number of recorded successful uses.
@@ -188,28 +248,15 @@ impl<'a> LeaseStateStore<'a> {
             return Err(LeaseError::Revoked);
         }
         check_time(lease, now)?;
-        if self.state.blocked(lease) {
+        if !self.is_registered(&lease.lease_id) || self.state.blocked(lease) {
             return Err(LeaseError::Revoked);
         }
-        let record = match self
+        let record = self
             .state
             .records
             .iter_mut()
             .find(|record| record.lease_id == lease.lease_id)
-        {
-            Some(record) => record,
-            None => {
-                self.state.records.push(StateRecord {
-                    lease_id: lease.lease_id,
-                    uses: 0,
-                    revoked: false,
-                });
-                self.state
-                    .records
-                    .last_mut()
-                    .ok_or(LeaseStoreError::IntegrityFailed)?
-            }
-        };
+            .ok_or(LeaseStoreError::IntegrityFailed)?;
         let next = record
             .uses
             .checked_add(1)
@@ -283,6 +330,11 @@ impl<'a> LeaseStateStore<'a> {
         if self.integrity_failed {
             return Err(LeaseStoreError::IntegrityFailed);
         }
+        self.state.state_epoch = self
+            .state
+            .state_epoch
+            .checked_add(1)
+            .ok_or(LeaseStoreError::EpochOverflow)?;
         state_sign(&mut self.state, self.identity)?;
         self.write()
     }
@@ -343,6 +395,52 @@ pub fn revoke_item(store: &mut LeaseStateStore<'_>, item_id: Uuid) -> Result<(),
 /// Returns a lease-state persistence error.
 pub fn revoke_all(store: &mut LeaseStateStore<'_>) -> Result<(), LeaseStoreError> {
     store.revoke_all()
+}
+
+/// Anchor key in the store metadata table.
+pub const EPOCH_META_KEY: &str = "lease_state_epoch";
+
+/// Persists `epoch` as the high-water mark in `vault.db` metadata.
+///
+/// # Errors
+/// Returns a store error when the metadata row cannot be written.
+pub fn sync_epoch_anchor(
+    store: &mut crate::store::Store<'_>,
+    epoch: u64,
+) -> Result<(), crate::store::StoreError> {
+    store.set_meta(EPOCH_META_KEY, &epoch.to_be_bytes())
+}
+
+/// Loads the epoch high-water mark from `vault.db` metadata.
+///
+/// # Errors
+/// Returns a store error when the metadata row cannot be read or decoded.
+pub fn anchored_min_epoch(
+    store: &crate::store::Store<'_>,
+) -> Result<u64, LeaseStoreError> {
+    match store.get_meta(EPOCH_META_KEY) {
+        Ok(Some(bytes)) => {
+            let array: [u8; 8] = bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| LeaseStoreError::Parse)?;
+            Ok(u64::from_be_bytes(array))
+        }
+        Ok(None) => Ok(0),
+        Err(error) => Err(LeaseStoreError::Io(error.to_string())),
+    }
+}
+
+/// Opens lease state with the high-water epoch stored in `vault.db`.
+///
+/// # Errors
+/// Returns a lease-state or vault-store failure.
+pub fn open_anchored<'a>(
+    home: &Path,
+    identity: &'a Identity,
+    vault: &crate::store::Store<'_>,
+) -> Result<LeaseStateStore<'a>, LeaseStoreError> {
+    LeaseStateStore::open_with_min_epoch(home, identity, anchored_min_epoch(vault)?)
 }
 
 pub(super) fn check_time(lease: &Lease, now: i64) -> Result<(), LeaseError> {

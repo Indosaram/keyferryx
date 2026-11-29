@@ -6,10 +6,12 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use keyferryx_core::{
     identity::{load_for_broker, DeviceId, Identity, MemoryStore},
     lease::{
-        hash_executable, is_interpreter, issue, render_argv, revoke_all, revoke_item, revoke_lease,
-        revoke_principal, verify, ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError,
-        LeaseInput, LeasePurpose, LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
+        anchored_min_epoch, hash_executable, is_interpreter, issue, open_anchored, render_argv,
+        revoke_all, revoke_item, revoke_lease, revoke_principal, sync_epoch_anchor, verify,
+        ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError, LeaseInput, LeasePurpose,
+        LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
     },
+    store::Store,
 };
 use uuid::Uuid;
 
@@ -23,14 +25,8 @@ fn item_id() -> Uuid {
     Uuid::new_v4()
 }
 
-fn fixture<'a>(
-    identity: &'a Identity,
-    home: &Path,
-    principal: &str,
-    max_uses: u32,
-    ttl: i64,
-) -> (Lease, LeaseStateStore<'a>, String) {
-    let lease = Lease::new(LeaseInput {
+fn lease_input(principal: &str, max_uses: u32, ttl: i64) -> LeaseInput {
+    LeaseInput {
         lease_id: Uuid::new_v4(),
         item_id: item_id(),
         principal: principal.to_owned(),
@@ -42,11 +38,24 @@ fn fixture<'a>(
         expires_at: NOW + ttl,
         max_uses,
         nonce: [7; 16],
-    })
-    .unwrap();
-    let token = issue(identity, &lease).unwrap();
-    let store = LeaseStateStore::open(home, identity).unwrap();
+    }
+}
+
+fn fixture<'a>(
+    identity: &'a Identity,
+    home: &Path,
+    principal: &str,
+    max_uses: u32,
+    ttl: i64,
+) -> (Lease, LeaseStateStore<'a>, String) {
+    let lease = Lease::new(lease_input(principal, max_uses, ttl)).unwrap();
+    let mut store = LeaseStateStore::open(home, identity).unwrap();
+    let token = issue(identity, &lease, &mut store).unwrap();
     (lease, store, token)
+}
+
+fn vault<'a>(home: &Path, id: &'a Identity) -> Store<'a> {
+    Store::open(home, id, &[id.recipient()]).unwrap()
 }
 
 #[test]
@@ -273,10 +282,7 @@ fn render_argv_accepts_valid_param_and_rejects_invalid_params() {
         render_argv(&slots, &too_long),
         Err(LeaseError::ParamTooLong)
     ));
-    assert!(matches!(
-        render_argv(&slots, &nul),
-        Err(LeaseError::NulByte)
-    ));
+    assert!(matches!(render_argv(&slots, &nul), Err(LeaseError::NulByte)));
     assert!(matches!(
         render_argv(&slots, &extra),
         Err(LeaseError::UnexpectedParam(_))
@@ -315,4 +321,158 @@ fn token_never_contains_secret_values() {
     // When / Then
     assert!(token.split_once('.').is_some());
     assert!(!token.contains("KFX-CANARY-7f3a9"));
+}
+
+#[test]
+fn deleting_leases_json_revokes_every_previously_issued_token() {
+    // D1 regression.
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (_lease, mut store, token) = fixture(&identity, home.path(), "agent-1", 3, DEFAULT_TTL);
+    assert!(verify(&token, NOW, "machine-a", "agent-1", &mut store).is_ok());
+    fs::remove_file(home.path().join("leases.json")).unwrap();
+    // When
+    let mut reopened = LeaseStateStore::open(home.path(), &identity).unwrap();
+    let result = verify(&token, NOW + 1, "machine-a", "agent-1", &mut reopened);
+    // Then
+    assert!(matches!(result, Err(LeaseError::Revoked)));
+}
+
+#[test]
+fn restoring_an_older_signed_snapshot_below_the_vault_anchor_fails_closed() {
+    // D2 regression.
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (_lease, mut store, token) = fixture(&identity, home.path(), "agent-1", 1, DEFAULT_TTL);
+    let anchor_epoch = store.state_epoch();
+    let path = home.path().join("leases.json");
+    let snapshot = fs::read(&path).unwrap();
+    verify(&token, NOW, "machine-a", "agent-1", &mut store).unwrap();
+    let mut vault = vault(home.path(), &identity);
+    sync_epoch_anchor(&mut vault, store.state_epoch()).unwrap();
+    assert_eq!(anchored_min_epoch(&vault).unwrap(), store.state_epoch());
+    assert!(store.state_epoch() > anchor_epoch);
+    fs::write(&path, snapshot).unwrap();
+    // When
+    let mut reopened = open_anchored(home.path(), &identity, &vault).unwrap();
+    let result = verify(&token, NOW + 1, "machine-a", "agent-1", &mut reopened);
+    // Then
+    assert!(reopened.integrity_failed());
+    assert!(matches!(result, Err(LeaseError::Revoked)));
+}
+
+#[test]
+fn issue_rejects_zero_and_overlong_ttl_on_hand_built_lease() {
+    // D3 regression.
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let mut store = LeaseStateStore::open(home.path(), &identity).unwrap();
+    let zero = Lease {
+        expires_at: NOW,
+        max_uses: 3,
+        ..Lease::new(lease_input("agent-1", 3, DEFAULT_TTL)).unwrap()
+    };
+    let overlong = Lease {
+        expires_at: NOW + MAX_TTL + 1,
+        ..Lease::new(lease_input("agent-2", 3, DEFAULT_TTL)).unwrap()
+    };
+    let no_uses = Lease {
+        max_uses: 0,
+        ..Lease::new(lease_input("agent-3", 1, DEFAULT_TTL)).unwrap()
+    };
+    // When
+    let zero_result = issue(&identity, &zero, &mut store);
+    let long_result = issue(&identity, &overlong, &mut store);
+    let uses_result = issue(&identity, &no_uses, &mut store);
+    // Then
+    assert!(matches!(zero_result, Err(LeaseError::InvalidTtl(_))));
+    assert!(matches!(long_result, Err(LeaseError::InvalidTtl(_))));
+    assert!(matches!(uses_result, Err(LeaseError::InvalidMaxUses)));
+}
+
+#[test]
+fn issue_rejects_forged_purpose_on_hand_built_lease() {
+    // D3 purpose regression.
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let mut store = LeaseStateStore::open(home.path(), &identity).unwrap();
+    let bad_http = Lease {
+        purpose: Purpose::Http {
+            host_allow: vec![],
+            header_name: "Authorization".to_owned(),
+            scheme_prefix: None,
+        },
+        ..Lease::new(lease_input("agent-1", 1, DEFAULT_TTL)).unwrap()
+    };
+    let bad_exec = Lease {
+        purpose: Purpose::Exec {
+            program_path: Path::new("../relative").to_path_buf(),
+            program_sha256: [0; 32],
+            argv_template: vec![],
+            env_name: "TOKEN".to_owned(),
+            interpreter_approved: false,
+        },
+        ..Lease::new(lease_input("agent-2", 1, DEFAULT_TTL)).unwrap()
+    };
+    // When
+    let http_result = issue(&identity, &bad_http, &mut store);
+    let exec_result = issue(&identity, &bad_exec, &mut store);
+    // Then
+    assert!(matches!(http_result, Err(LeaseError::EmptyHostAllowlist)));
+    assert!(matches!(exec_result, Err(LeaseError::NonCanonicalPath)));
+}
+
+#[test]
+fn crlf_scheme_prefix_is_refused_by_constructor_and_issue() {
+    // D4 regression.
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let mut store = LeaseStateStore::open(home.path(), &identity).unwrap();
+    let poisoned = HttpPurpose::new(
+        vec!["api.example.test".to_owned()],
+        "Authorization",
+        Some("Bearer \r\nX-Injected: 1".to_owned()),
+    );
+    let lease = Lease {
+        purpose: Purpose::Http {
+            host_allow: vec!["api.example.test".to_owned()],
+            header_name: "Authorization".to_owned(),
+            scheme_prefix: Some("Bearer \r\nX-Injected: 1".to_owned()),
+        },
+        ..Lease::new(lease_input("agent-1", 1, DEFAULT_TTL)).unwrap()
+    };
+    // When
+    let issued = issue(&identity, &lease, &mut store);
+    // Then
+    assert!(matches!(poisoned, Err(LeaseError::InvalidSchemePrefix)));
+    assert!(issued.is_err());
+}
+
+#[test]
+fn unknown_field_in_signed_leases_json_fails_closed() {
+    // D5 regression.
+    // Given
+    let identity = identity();
+    let home = tempfile::tempdir().unwrap();
+    let (_lease, _store, token) = fixture(&identity, home.path(), "agent-1", 3, DEFAULT_TTL);
+    let path = home.path().join("leases.json");
+    let original: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut injected = original.clone();
+    injected
+        .as_object_mut()
+        .unwrap()
+        .insert("extra".to_owned(), serde_json::json!(1));
+    fs::write(&path, serde_json::to_vec(&injected).unwrap()).unwrap();
+    // When
+    let mut reopened = LeaseStateStore::open(home.path(), &identity).unwrap();
+    let result = verify(&token, NOW, "machine-a", "agent-1", &mut reopened);
+    // Then
+    assert!(reopened.integrity_failed());
+    assert!(matches!(result, Err(LeaseError::Revoked)));
 }

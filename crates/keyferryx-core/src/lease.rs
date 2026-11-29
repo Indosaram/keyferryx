@@ -15,9 +15,10 @@ mod token;
 
 pub use purpose::{hash_executable, is_interpreter, render_argv};
 pub use state::{
-    revoke_all, revoke_item, revoke_lease, revoke_principal, LeaseStateStore, LeaseStoreError,
+    anchored_min_epoch, open_anchored, revoke_all, revoke_item, revoke_lease, revoke_principal,
+    sync_epoch_anchor, LeaseStateStore, LeaseStoreError, EPOCH_META_KEY,
 };
-pub use token::{issue, issue_token, verify};
+pub use token::{issue, verify};
 
 /// Default lease lifetime in seconds.
 pub const DEFAULT_TTL: i64 = 3600;
@@ -95,31 +96,53 @@ pub struct HttpPurpose {
 }
 
 impl HttpPurpose {
-    /// Validates the allowlist and header name.
+    /// Validates the allowlist, header name and optional scheme prefix.
     ///
     /// # Errors
-    /// Returns [`LeaseError::EmptyHostAllowlist`] or [`LeaseError::InvalidHeaderName`].
+    /// Returns [`LeaseError::EmptyHostAllowlist`], [`LeaseError::InvalidHeaderName`]
+    /// or [`LeaseError::InvalidSchemePrefix`].
     pub fn new(
         host_allow: Vec<String>,
         header_name: &str,
         scheme_prefix: Option<String>,
     ) -> Result<Self, LeaseError> {
-        if host_allow.is_empty() {
-            return Err(LeaseError::EmptyHostAllowlist);
-        }
-        if header_name.is_empty()
-            || !header_name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        {
-            return Err(LeaseError::InvalidHeaderName);
-        }
+        validate_http(host_allow.as_slice(), header_name, scheme_prefix.as_deref())?;
         Ok(Self {
             host_allow,
             header_name: header_name.to_owned(),
             scheme_prefix,
         })
     }
+}
+
+/// Validates one HTTP delivery rule without allocating.
+pub(super) fn validate_http(
+    host_allow: &[String],
+    header_name: &str,
+    scheme_prefix: Option<&str>,
+) -> Result<(), LeaseError> {
+    if host_allow.is_empty()
+        || host_allow
+            .iter()
+            .any(|host| host.is_empty() || host.bytes().any(|byte| byte <= 0x20 || byte == 0x7f))
+    {
+        return Err(LeaseError::EmptyHostAllowlist);
+    }
+    if header_name.is_empty()
+        || !header_name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(LeaseError::InvalidHeaderName);
+    }
+    if scheme_prefix.is_some_and(|prefix| {
+        prefix
+            .bytes()
+            .any(|byte| byte < 0x20 || byte == 0x7f || !byte.is_ascii())
+    }) {
+        return Err(LeaseError::InvalidSchemePrefix);
+    }
+    Ok(())
 }
 
 /// Everything a lease authorizes. The secret is never part of this type.
@@ -215,11 +238,14 @@ impl LeasePurpose {
     /// Builds a validated single-header HTTP purpose.
     ///
     /// # Errors
-    /// Returns [`LeaseError::EmptyHostAllowlist`] or [`LeaseError::InvalidHeaderName`].
+    /// Returns [`LeaseError::EmptyHostAllowlist`], [`LeaseError::InvalidHeaderName`]
+    /// or [`LeaseError::InvalidSchemePrefix`].
     pub fn http(http: HttpPurpose) -> Result<Purpose, LeaseError> {
-        if http.host_allow.is_empty() {
-            return Err(LeaseError::EmptyHostAllowlist);
-        }
+        validate_http(
+            &http.host_allow,
+            &http.header_name,
+            http.scheme_prefix.as_deref(),
+        )?;
         Ok(Purpose::Http {
             host_allow: http.host_allow,
             header_name: http.header_name,
@@ -361,6 +387,12 @@ pub enum LeaseError {
     /// HTTP header name is not valid.
     #[error("invalid HTTP header name")]
     InvalidHeaderName,
+    /// HTTP scheme prefix contains a control or non-ASCII byte.
+    #[error("invalid HTTP scheme prefix")]
+    InvalidSchemePrefix,
+    /// Lease requires at least one successful use.
+    #[error("lease max_uses must be at least one")]
+    InvalidMaxUses,
     /// An agent did not supply a required parameter.
     #[error("missing lease parameter: {0}")]
     MissingParam(String),
@@ -406,5 +438,27 @@ mod tests {
         assert!(HttpPurpose::new(vec![], "Authorization", None).is_err());
         assert!(HttpPurpose::new(vec!["h".into()], "Bad Header", None).is_err());
         assert!(HttpPurpose::new(vec!["h".into()], "X-Key", None).is_ok());
+    }
+
+    #[test]
+    fn http_purpose_rejects_control_bytes_in_scheme_prefix() {
+        assert!(HttpPurpose::new(
+            vec!["h".into()],
+            "Authorization",
+            Some("Bearer \r\nX-Injected: 1".into()),
+        )
+        .is_err());
+        assert!(HttpPurpose::new(
+            vec!["h".into()],
+            "Authorization",
+            Some("Bearer\0".into()),
+        )
+        .is_err());
+        assert!(HttpPurpose::new(
+            vec!["h".into()],
+            "Authorization",
+            Some("Bearer ".into()),
+        )
+        .is_ok());
     }
 }

@@ -24,6 +24,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 postcard = { version = "1", features = ["alloc"] }
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+url = "2"
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -55,6 +57,7 @@ windows-future = { version = "0.2", features = ["std"] }
 [dev-dependencies]
 base64 = "0.22"
 keyferryx-core = { path = ".", features = ["scripted-presence"] }
+wiremock = "0.6"
 serde_json = "1"
 tempfile = "3"
 rusqlite = { version = "0.32", features = ["bundled"] }

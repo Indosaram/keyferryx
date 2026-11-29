@@ -32,6 +32,7 @@ pub enum AgentMethod {
     Register,
     RequestLease,
     Exec,
+    HttpRequest,
     LeaseStatus,
     RevokeOwn,
     NotImplemented,
@@ -53,7 +54,7 @@ impl AgentMethod {
             "exec" => Self::Exec,
             "lease_status" => Self::LeaseStatus,
             "revoke_own" => Self::RevokeOwn,
-            "http_request" => Self::NotImplemented,
+            "http_request" => Self::HttpRequest,
             "browser_fill" => Self::Unsupported,
             _ if is_forbidden_agent_method(method) => Self::Forbidden,
             _ => Self::Unknown,
@@ -78,6 +79,9 @@ pub async fn dispatch(
         AgentMethod::Register => register(broker, &request.params).await,
         AgentMethod::RequestLease => request_lease(broker, principal, &request.params).await,
         AgentMethod::Exec => exec(broker, principal, &request.params).await,
+        AgentMethod::HttpRequest => {
+            super::http::execute(broker, principal.as_str(), &request.params).await
+        }
         AgentMethod::LeaseStatus => lease_status(broker, principal, &request.params).await,
         AgentMethod::RevokeOwn => revoke_own(broker, principal, &request.params).await,
         AgentMethod::NotImplemented => Err(BrokerError::NotImplemented),

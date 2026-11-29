@@ -75,6 +75,8 @@ pub enum BrokerError {
     Json(serde_json::Error),
     #[error("{0}")]
     Exec(super::exec::ExecError),
+    #[error(transparent)]
+    Http(super::http::HttpError),
 }
 
 impl From<AuditError> for BrokerError {
@@ -118,6 +120,11 @@ impl From<PolicyError> for BrokerError {
 impl From<serde_json::Error> for BrokerError {
     fn from(error: serde_json::Error) -> Self {
         Self::Json(error)
+    }
+}
+impl From<super::http::HttpError> for BrokerError {
+    fn from(error: super::http::HttpError) -> Self {
+        Self::Http(error)
     }
 }
 

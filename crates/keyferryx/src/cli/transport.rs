@@ -68,17 +68,22 @@ async fn call_socket(surface: Surface, method: &str, params: Value) -> Result<Va
         let mut stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .map_err(|error| Error::BrokerUnavailable(error.to_string()))?;
-        if matches!(surface, Surface::Owner) {
-            let hello = json!({
-                "id": format!("cli-{}", uuid::Uuid::new_v4()),
-                "method": "hello",
-                "params": { "transport_token": token },
-            });
-            exchange_line(&mut stream, &serde_json::to_string(&hello)?).await?;
+        let mut hello = json!({
+            "id": format!("cli-{}", uuid::Uuid::new_v4()),
+            "method": "hello",
+            "params": { "transport_token": token },
+        });
+        if matches!(surface, Surface::Agent) {
+            if let Some(capability) = super::capability() {
+                hello["params"]["capability"] = json!(capability);
+            }
         }
-        let mut authenticated = request.clone();
-        authenticated["params"]["transport_token"] = json!(token);
-        exchange_line(&mut stream, &serde_json::to_string(&authenticated)?).await?
+        exchange_line(&mut stream, &serde_json::to_string(&hello)?).await?;
+        if method != "hello" {
+            exchange_line(&mut stream, &line).await?
+        } else {
+            serde_json::to_string(&hello)?
+        }
     };
     let reply: super::Reply = serde_json::from_str(&reply)?;
     match reply.error {

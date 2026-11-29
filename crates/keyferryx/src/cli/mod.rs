@@ -83,6 +83,9 @@ impl Error {
             "BROKER_ERROR" | "BAD_REQUEST" if is_unavailable_message(message) => {
                 Self::Unavailable(message.to_owned())
             }
+            "BAD_REQUEST" | "INVALID_ARGS" | "INVALID_REQUEST" => {
+                Self::Usage(message.to_owned())
+            }
             _ => Self::Broker(format!("{code}: {message}")),
         }
     }
@@ -202,7 +205,7 @@ fn command_surface(command: &Command) -> Surface {
     }
 }
 
-fn capability() -> Option<String> {
+pub(crate) fn capability() -> Option<String> {
     env::var("KEYFERRYX_SESSION_TOKEN")
         .ok()
         .filter(|value| !value.is_empty())

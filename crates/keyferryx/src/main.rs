@@ -22,13 +22,11 @@ fn main() -> ExitCode {
                     return ExitCode::from(4);
                 }
             };
-            match runtime.block_on(keyferryx::mcp::run_stdio()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("keyferryx mcp failed: {error}");
-                    ExitCode::FAILURE
-                }
+            if let Err(error) = runtime.block_on(keyferryx::mcp::run_stdio()) {
+                eprintln!("keyferryx mcp failed: {error}");
+                return ExitCode::FAILURE;
             }
+            return ExitCode::SUCCESS;
         }
         [command, rest @ ..] if command == "presence-helper" => {
             let helper_args: Vec<&std::ffi::OsStr> = rest.iter().map(OsString::as_os_str).collect();

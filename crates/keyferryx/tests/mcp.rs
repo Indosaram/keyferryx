@@ -411,7 +411,9 @@ async fn socket_agent_client_keeps_authenticated_principal_across_calls() {
     // Given: a real broker whose policy allows only the Ferryx session principal.
     let principal = "ferryx:ws1:sess1";
     let harness = Harness::new().await;
-    let item = harness.add_item("33333333-3333-4333-8333-333333333333", false).await;
+    let item = harness
+        .add_item("33333333-3333-4333-8333-333333333333", false)
+        .await;
     harness
         .broker
         .owner_policy_apply(&format!(
@@ -462,9 +464,9 @@ action = "allow"
         client.peer().call_tool(
             CallToolRequestParams::new("lease_status").with_arguments(
                 json!({ "lease_id": &lease_id })
-                .as_object()
-                .expect("object")
-                .clone(),
+                    .as_object()
+                    .expect("object")
+                    .clone(),
             ),
         ),
     )
@@ -477,7 +479,9 @@ action = "allow"
         "audit must name the authenticated principal: {audit:?}"
     );
     assert!(
-        !audit.iter().any(|line| line.contains("\"principal\":\"anonymous\"")),
+        !audit
+            .iter()
+            .any(|line| line.contains("\"principal\":\"anonymous\"")),
         "no audit entry may degrade the caller to anonymous: {audit:?}"
     );
     client.cancel().await.expect("client cancel");

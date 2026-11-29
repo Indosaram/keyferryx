@@ -1,4 +1,4 @@
-//! CLI entry point for the long-running broker daemon.
+//! Long-running broker daemon shared by the CLI and library hosts.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

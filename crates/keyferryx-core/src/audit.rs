@@ -72,6 +72,7 @@ pub struct Record {
     pub lease_id: Option<String>,
     pub purpose_kind: Option<String>,
     pub approver: Option<String>,
+    pub denial_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -92,6 +93,8 @@ struct Entry {
     purpose_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     approver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    denial_reason: Option<String>,
     prev_hash: String,
     sig: String,
 }
@@ -375,7 +378,10 @@ impl Audit {
                 "approved" => stats.approvals += 1,
                 "lease_denied" | "rejected" => {
                     stats.denials += 1;
-                    let reason = denial_reason(entry);
+                    let reason = entry
+                        .denial_reason
+                        .clone()
+                        .unwrap_or_else(|| "unspecified".to_owned());
                     *stats.denials_by_reason.entry(reason).or_default() += 1;
                 }
                 "revoked" => stats.revocations += 1,
@@ -480,6 +486,7 @@ impl Audit {
             lease_id: entry.record.lease_id.clone(),
             purpose_kind: entry.record.purpose_kind.clone(),
             approver: entry.record.approver.clone(),
+            denial_reason: entry.record.denial_reason.clone(),
             prev_hash: entry.prev_hash.clone(),
             sig: String::new(),
         };
@@ -585,14 +592,6 @@ fn now_secs() -> Result<u64, AuditError> {
         .duration_since(UNIX_EPOCH)
         .map_err(|_| AuditError::Malformed)
         .map(|duration| duration.as_secs())
-}
-
-fn denial_reason(entry: &Entry) -> String {
-    entry
-        .purpose_kind
-        .clone()
-        .or_else(|| entry.approver.clone())
-        .unwrap_or_else(|| "unspecified".to_owned())
 }
 
 fn top_counts(counts: &BTreeMap<String, usize>) -> Vec<CountEntry> {

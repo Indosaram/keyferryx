@@ -71,6 +71,10 @@ pub(crate) fn deny(
     lease_id: Option<Uuid>,
     error: HttpError,
 ) -> Result<BrokerError, BrokerError> {
+    let denial_reason = match error {
+        HttpError::HostNotAllowed => "host_mismatch",
+        _ => "policy_deny",
+    };
     broker.record(
         Event::LeaseDenied,
         principal,
@@ -78,6 +82,7 @@ pub(crate) fn deny(
         lease_id,
         Some("http".to_owned()),
         None,
+        Some(denial_reason),
     )?;
     Ok(BrokerError::Http(error))
 }

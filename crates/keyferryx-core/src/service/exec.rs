@@ -126,10 +126,9 @@ pub async fn execute(
     request: &ExecRequest<'_>,
 ) -> Result<ExecResult, ExecError> {
     let outcome = run(broker, request).await;
-    let event = if outcome.is_ok() {
-        Event::LeaseUsed
-    } else {
-        Event::LeaseDenied
+    let (event, reason) = match &outcome {
+        Ok(_) => (Event::LeaseUsed, None),
+        Err(error) => (Event::LeaseDenied, Some(exec_denial_reason(error))),
     };
     broker
         .record(
@@ -139,9 +138,21 @@ pub async fn execute(
             None,
             Some("exec".into()),
             None,
+            reason,
         )
         .map_err(|error| ExecError::Audit(error.to_string()))?;
     outcome
+}
+
+fn exec_denial_reason(error: &ExecError) -> &'static str {
+    match error {
+        ExecError::Lease(crate::lease::LeaseError::Expired) => "lease_expired",
+        ExecError::Lease(crate::lease::LeaseError::Revoked)
+        | ExecError::LeaseState(_) => "lease_revoked",
+        ExecError::Lease(crate::lease::LeaseError::MaxUsesExceeded) => "max_uses_exhausted",
+        ExecError::ProgramChanged => "program_mismatch",
+        _ => "policy_deny",
+    }
 }
 
 async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResult, ExecError> {

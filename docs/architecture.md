@@ -38,7 +38,7 @@ The CLI resolves these in `keyferryx/src/cli/transport.rs`: `SocketTransport` ch
 The split is enforced in dispatch:
 
 - Agent: `hello`, `status`, `list_items`, `agent.register`, `request_lease`, `exec`, `http_request`, `lease_status`, `revoke_own`.
-- Owner dispatch today: `approvals.list`, `approvals.decide`, `item.add`, `item.update`, `item.delete`, `reveal`, `policy.apply`, `policy.show`, `revoke`, `audit.tail`, `audit.verify`, `audit.stats`. `import`, `devices`, `owner_items_list`, and `status` are called by the CLI but have no broker handler in this commit.
+- Owner dispatch today: `approvals.list`, `approvals.decide`, `item.add`, `item.update`, `item.delete`, `reveal`, `policy.apply`, `policy.show`, `revoke`, `audit.tail`, `audit.verify`, `audit.stats`. `devices`, `owner_items_list`, and `status` are called by the CLI but have no broker handler in this commit.
 - Owner names are explicitly listed in `is_forbidden_agent_method` and return `METHOD_NOT_AVAILABLE` on the agent surface.
 
 On Windows there are no Unix sockets. The broker binds loopback TCP ports 27741 for agent and 27742 for owner and writes `<home>/agent.port` and `<home>/owner.port` with a fresh 32-byte hex transport token. The client reads the token file, sends `hello` with `transport_token` first, and the broker compares it in constant time. Each new daemon start writes a new token.

@@ -89,6 +89,7 @@ impl Broker {
                 Ok(method) => Some(method),
                 Err(error) => {
                     if context.is_some() {
+                        let reason = presence_denial_reason(&error);
                         self.record(
                             Event::Rejected,
                             &info.principal,
@@ -96,6 +97,7 @@ impl Broker {
                             None,
                             None,
                             None,
+                            Some(reason),
                         )?;
                     }
                     return Err(BrokerError::Presence(error));
@@ -121,6 +123,7 @@ impl Broker {
                 None,
                 None,
                 None,
+                Some("presence_denied"),
             )?;
             ApprovalOutcome::Rejected { timeout: false }
         };
@@ -165,7 +168,7 @@ impl Broker {
                     Some(context.item_id.clone()),
                     None,
                     None,
-                    approver.map(str::to_owned),
+                    approver.map(str::to_owned), None,
                 )?;
                 Ok(ApprovalOutcome::Lease(self.issue_lease(
                     &context,
@@ -195,7 +198,7 @@ impl Broker {
                     None,
                     None,
                     None,
-                    approver.map(str::to_owned),
+                    approver.map(str::to_owned), None,
                 )?;
                 Ok(ApprovalOutcome::Register {
                     principal,
@@ -221,7 +224,7 @@ impl Broker {
             Some(id.clone()),
             None,
             None,
-            None,
+            None, None,
         )?;
         Ok(id)
     }
@@ -239,7 +242,7 @@ impl Broker {
         let item = build_item(id.clone(), input);
         let mut store = self.store()?;
         store.update(&item)?;
-        self.record(Event::ItemUpdated, "owner", Some(id), None, None, None)?;
+        self.record(Event::ItemUpdated, "owner", Some(id), None, None, None, None)?;
         Ok(())
     }
 
@@ -257,7 +260,7 @@ impl Broker {
             Some(id.clone()),
             None,
             None,
-            None,
+            None, None,
         )?;
         Ok(())
     }
@@ -276,7 +279,7 @@ impl Broker {
             Some(id.clone()),
             None,
             Some("reveal".to_owned()),
-            Some(confirmation_method(method).to_owned()),
+            Some(confirmation_method(method).to_owned()), None,
         )?;
         Ok(secret_from(item.item.secret))
     }
@@ -331,7 +334,7 @@ impl Broker {
                 Some(record.id.clone()),
                 None,
                 Some("import".to_owned()),
-                Some(confirmation_method(method).to_owned()),
+                Some(confirmation_method(method).to_owned()), None,
             )?;
             seen.push(identity);
             ids.push(record.id);
@@ -362,7 +365,7 @@ impl Broker {
             None,
             None,
             None,
-            Some(confirmation_method(method).to_owned()),
+            Some(confirmation_method(method).to_owned()), None,
         )?;
         Ok(())
     }
@@ -409,7 +412,7 @@ impl Broker {
             None,
             None,
             None,
-            Some(confirmation_method(method).to_owned()),
+            Some(confirmation_method(method).to_owned()), None,
         )?;
         Ok(())
     }
@@ -480,7 +483,7 @@ impl Broker {
         let mut capabilities = self.capabilities()?;
         capabilities.entries.retain(|_, value| value != principal);
         self.save_capabilities(&capabilities)?;
-        self.record(Event::Revoked, "owner", None, None, None, None)?;
+        self.record(Event::Revoked, "owner", None, None, None, None, None)?;
         Ok(())
     }
 
@@ -499,10 +502,26 @@ impl Broker {
                 } else {
                     Event::LeaseDenied
                 };
-                self.record(event, "owner", None, None, None, None)?;
+                self.record(
+                    event,
+                    "owner",
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(presence_denial_reason(&error)),
+                )?;
                 Err(BrokerError::Presence(error))
             }
         }
+    }
+}
+
+fn presence_denial_reason(error: &PresenceError) -> &'static str {
+    match error {
+        PresenceError::Denied => "presence_denied",
+        PresenceError::Timeout => "presence_timeout",
+        PresenceError::Unavailable(_) | PresenceError::Failed(_) => "presence_denied",
     }
 }
 

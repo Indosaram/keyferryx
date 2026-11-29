@@ -19,6 +19,7 @@ fn record() -> Record {
         lease_id: Some("lease-1".into()),
         purpose_kind: None,
         approver: None,
+        denial_reason: None,
     }
 }
 
@@ -30,6 +31,7 @@ fn event(event: Event, principal: &str, item: Option<&str>, reason: Option<&str>
         lease_id: None,
         purpose_kind: reason.map(str::to_owned),
         approver: None,
+        denial_reason: None,
     }
 }
 
@@ -317,6 +319,10 @@ fn stats_count_events_only_inside_the_window() {
         .as_secs();
     let recent = now.saturating_sub(60);
     let old = now.saturating_sub(7_200);
+    let mut policy_denied = event(Event::LeaseDenied, "agent-a", Some("item-1"), None);
+    policy_denied.denial_reason = Some("policy_deny".into());
+    let mut host_denied = event(Event::LeaseDenied, "agent-b", Some("item-2"), None);
+    host_denied.denial_reason = Some("host_mismatch".into());
     let mut lease_active = event(Event::LeaseIssued, "agent-a", Some("item-1"), None);
     lease_active.lease_id = Some("lease-active-KFX-CANARY-7f3a9".into());
     let mut lease_done = event(Event::LeaseIssued, "agent-a", Some("item-1"), None);
@@ -332,19 +338,8 @@ fn stats_count_events_only_inside_the_window() {
         (recent, lease_active),
         (recent, lease_done),
         (recent, lease_use),
-        (
-            recent,
-            event(
-                Event::LeaseDenied,
-                "agent-a",
-                Some("item-1"),
-                Some("policy"),
-            ),
-        ),
-        (
-            recent,
-            event(Event::LeaseDenied, "agent-b", Some("item-2"), Some("host")),
-        ),
+        (recent, policy_denied),
+        (recent, host_denied),
         (recent, event(Event::Revoked, "agent-b", None, None)),
         (old, old_lease),
         (
@@ -371,8 +366,8 @@ fn stats_count_events_only_inside_the_window() {
     assert_eq!(stats.denials, 2);
     assert_eq!(stats.revocations, 1);
     assert_eq!(stats.active_leases_issued, 1);
-    assert_eq!(stats.denials_by_reason["policy"], 1);
-    assert_eq!(stats.denials_by_reason["host"], 1);
+    assert_eq!(stats.denials_by_reason["policy_deny"], 1);
+    assert_eq!(stats.denials_by_reason["host_mismatch"], 1);
     assert!(!stats.denials_by_reason.contains_key("old-reason"));
     assert_eq!(stats.top_principals[0].key, "agent-a");
     assert_eq!(stats.top_items[0].key, "item-1");
@@ -434,6 +429,28 @@ fn stats_ranks_top_counts_by_count_then_key() {
     assert!(!serde_json::to_string(&stats)
         .unwrap()
         .contains("KFX-CANARY-7f3a9"));
+}
+
+#[test]
+fn audit_stats_rejects_tampered_chain() {
+    // Given: a valid chain with one event, then tamper with the signed principal.
+    let home = tempfile::tempdir().unwrap();
+    let id = identity();
+    populated(home.path(), &id, 1);
+    let path = home.path().join("audit.jsonl");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(path, original.replace("session-1", "forged-session")).unwrap();
+    let audit = Audit::open(home.path(), &id, NonZeroU64::MIN).unwrap();
+    // When
+    let result = audit.stats(3_600);
+    // Then
+    assert!(matches!(
+        result,
+        Err(AuditError::Verify {
+            seq: 1,
+            reason: VerifyReason::SignatureInvalid
+        })
+    ));
 }
 
 #[test]

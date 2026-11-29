@@ -210,6 +210,7 @@ async fn request_lease(
                 None,
                 Some(purpose_kind_name(&purpose).to_owned()),
                 None,
+                Some("policy_deny"),
             )?;
             return Err(BrokerError::Denied);
         }
@@ -337,7 +338,7 @@ async fn revoke_own(
     };
     let epoch = leases.state_epoch();
     crate::lease::sync_epoch_anchor(&mut store, epoch)?;
-    broker.record(Event::Revoked, principal.as_str(), None, None, None, None)?;
+    broker.record(Event::Revoked, principal.as_str(), None, None, None, None, None)?;
     Ok(json!({ "revoked": revoked }))
 }
 

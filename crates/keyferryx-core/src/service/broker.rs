@@ -296,7 +296,7 @@ impl Broker {
                 None,
             )?;
         }
-        broker.record(Event::BrokerStarted, "broker", None, None, None, None)?;
+        broker.record(Event::BrokerStarted, "broker", None, None, None, None, None)?;
         Ok(broker)
     }
 
@@ -310,7 +310,7 @@ impl Broker {
         while self.inflight.load(Ordering::Acquire) > 0 && started.elapsed() < DRAIN_TIMEOUT {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.record(Event::BrokerStopped, "broker", None, None, None, None)?;
+        self.record(Event::BrokerStopped, "broker", None, None, None, None, None)?;
         {
             let mut store = Self::open_store(&self.home, &self.identity)?;
             let leases = open_anchored(&self.home, &self.identity, &store)?;
@@ -428,6 +428,7 @@ impl Broker {
         lease_id: Option<Uuid>,
         purpose_kind: Option<String>,
         approver: Option<String>,
+        denial_reason: Option<&str>,
     ) -> Result<(), BrokerError> {
         let guard = self
             .writer
@@ -445,6 +446,7 @@ impl Broker {
                 lease_id: lease_id.map(|id| id.to_string()),
                 purpose_kind,
                 approver,
+                denial_reason: denial_reason.map(str::to_owned),
             },
         )?;
         Ok(())
@@ -545,7 +547,7 @@ impl Broker {
             Some(context.item_id.clone()),
             Some(lease.lease_id),
             Some(purpose_kind(&context.purpose).to_owned()),
-            None,
+            None, None,
         )?;
         Ok(LeaseGrant {
             lease_id: lease.lease_id,

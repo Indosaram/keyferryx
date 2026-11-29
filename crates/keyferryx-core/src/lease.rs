@@ -448,17 +448,11 @@ mod tests {
             Some("Bearer \r\nX-Injected: 1".into()),
         )
         .is_err());
-        assert!(HttpPurpose::new(
-            vec!["h".into()],
-            "Authorization",
-            Some("Bearer\0".into()),
-        )
-        .is_err());
-        assert!(HttpPurpose::new(
-            vec!["h".into()],
-            "Authorization",
-            Some("Bearer ".into()),
-        )
-        .is_ok());
+        assert!(
+            HttpPurpose::new(vec!["h".into()], "Authorization", Some("Bearer\0".into()),).is_err()
+        );
+        assert!(
+            HttpPurpose::new(vec!["h".into()], "Authorization", Some("Bearer ".into()),).is_ok()
+        );
     }
 }

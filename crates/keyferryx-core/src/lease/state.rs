@@ -415,9 +415,7 @@ pub fn sync_epoch_anchor(
 ///
 /// # Errors
 /// Returns a store error when the metadata row cannot be read or decoded.
-pub fn anchored_min_epoch(
-    store: &crate::store::Store<'_>,
-) -> Result<u64, LeaseStoreError> {
+pub fn anchored_min_epoch(store: &crate::store::Store<'_>) -> Result<u64, LeaseStoreError> {
     match store.get_meta(EPOCH_META_KEY) {
         Ok(Some(bytes)) => {
             let array: [u8; 8] = bytes

@@ -60,8 +60,8 @@ fn validate(lease: &Lease) -> Result<(), LeaseError> {
             interpreter_approved,
             ..
         } => {
-            let canonical = std::fs::canonicalize(program_path)
-                .map_err(|_| LeaseError::NonCanonicalPath)?;
+            let canonical =
+                std::fs::canonicalize(program_path).map_err(|_| LeaseError::NonCanonicalPath)?;
             if canonical != *program_path || !canonical.is_absolute() {
                 return Err(LeaseError::NonCanonicalPath);
             }
@@ -94,9 +94,7 @@ fn validate(lease: &Lease) -> Result<(), LeaseError> {
         Purpose::BrowserFill { origin } => {
             if origin.is_empty()
                 || !origin.contains("://")
-                || origin
-                    .bytes()
-                    .any(|byte| byte <= 0x20 || byte == 0x7f)
+                || origin.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
             {
                 return Err(LeaseError::NonCanonicalPath);
             }

@@ -282,7 +282,10 @@ fn render_argv_accepts_valid_param_and_rejects_invalid_params() {
         render_argv(&slots, &too_long),
         Err(LeaseError::ParamTooLong)
     ));
-    assert!(matches!(render_argv(&slots, &nul), Err(LeaseError::NulByte)));
+    assert!(matches!(
+        render_argv(&slots, &nul),
+        Err(LeaseError::NulByte)
+    ));
     assert!(matches!(
         render_argv(&slots, &extra),
         Err(LeaseError::UnexpectedParam(_))
@@ -461,8 +464,7 @@ fn unknown_field_in_signed_leases_json_fails_closed() {
     let home = tempfile::tempdir().unwrap();
     let (_lease, _store, token) = fixture(&identity, home.path(), "agent-1", 3, DEFAULT_TTL);
     let path = home.path().join("leases.json");
-    let original: serde_json::Value =
-        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let injected = serde_json::to_string(&serde_json::json!({
         "device_id": original["device_id"].clone(),
         "state_epoch": original["state_epoch"].clone(),

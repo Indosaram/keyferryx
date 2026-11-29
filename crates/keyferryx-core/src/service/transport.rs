@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use super::broker::{Broker, BrokerError};
@@ -173,12 +174,10 @@ impl Endpoint for UnixEndpoint {
     ) -> Pin<Box<dyn Future<Output = Result<(), BrokerError>> + Send + '_>> {
         Box::pin(async move {
             match stream {
-                Accepted::Agent(stream) => {
-                    super::agent::serve_unix(broker, stream).await
-                }
-                Accepted::Owner(stream) => {
-                    super::owner::serve_unix(broker, stream).await
-                }
+                #[cfg(unix)]
+                Accepted::Agent(stream) => super::agent::serve_unix(broker, stream).await,
+                #[cfg(unix)]
+                Accepted::Owner(stream) => super::owner::serve_unix(broker, stream).await,
                 #[cfg(not(unix))]
                 _ => unreachable!(),
             }
@@ -265,12 +264,10 @@ impl Endpoint for TcpEndpoint {
         let token = self.token.clone();
         Box::pin(async move {
             match stream {
-                Accepted::AgentTcp(stream) => {
-                    super::agent::serve_tcp(broker, stream, token).await
-                }
-                Accepted::OwnerTcp(stream) => {
-                    super::owner::serve_tcp(broker, stream, token).await
-                }
+                #[cfg(not(unix))]
+                Accepted::AgentTcp(stream) => super::agent::serve_tcp(broker, stream, token).await,
+                #[cfg(not(unix))]
+                Accepted::OwnerTcp(stream) => super::owner::serve_tcp(broker, stream, token).await,
                 #[cfg(unix)]
                 _ => unreachable!(),
             }

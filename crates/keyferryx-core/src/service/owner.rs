@@ -1,25 +1,27 @@
 //! Presence-gated owner API and its standalone socket surface.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncWriteExt as _, BufReader};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::audit::{Event, VerifySummary};
 use crate::identity::DeviceId;
-use crate::lease::{revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal, Purpose};
+use crate::lease::{
+    revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal, Purpose,
+};
 use crate::presence::{PresenceError, PresenceMethod};
 use crate::store::{Item, ItemId, ItemKind, SecretString};
-use super::broker::PendingApproval;
 
 use super::agent::resolve_approval;
-use super::broker::{
-    confirmation_method, secret_from, Broker, BrokerError, LeaseContext,
-};
-use super::protocol::{ApprovalInfo, ApprovalKind, ApprovalOutcome, ErrorBody, Envelope, Reply};
+use super::broker::{confirmation_method, secret_from, Broker, BrokerError, LeaseContext};
+use super::protocol::{ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, Reply};
 
 /// Target accepted by the emergency revoke operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,10 +54,7 @@ impl Broker {
             .approvals
             .lock()
             .map_err(|_| BrokerError::Transport("approval mutex poisoned".to_owned()))?;
-        Ok(approvals
-            .values()
-            .map(|entry| entry.info.clone())
-            .collect())
+        Ok(approvals.values().map(|entry| entry.info.clone()).collect())
     }
 
     /// Approves or rejects a pending approval. Approval requires OS presence.
@@ -151,14 +150,18 @@ impl Broker {
                     None,
                     approver.map(str::to_owned),
                 )?;
-                Ok(ApprovalOutcome::Lease(
-                    self.issue_lease(&context, ttl, context.max_uses)?,
-                ))
+                Ok(ApprovalOutcome::Lease(self.issue_lease(
+                    &context,
+                    ttl,
+                    context.max_uses,
+                )?))
             }
             None => {
                 let name = match &info.kind {
                     ApprovalKind::RegisterAgent { name } => name.clone(),
-                    ApprovalKind::Lease { .. } => return Err(BrokerError::BadRequest("missing lease context".into())),
+                    ApprovalKind::Lease { .. } => {
+                        return Err(BrokerError::BadRequest("missing lease context".into()))
+                    }
                 };
                 let mut bytes = [0_u8; 32];
                 getrandom::fill(&mut bytes)
@@ -195,7 +198,14 @@ impl Broker {
         let item = build_item(id.clone(), input);
         let mut store = self.store()?;
         store.add(&item)?;
-        self.record(Event::ItemAdded, "owner", Some(id.clone()), None, None, None)?;
+        self.record(
+            Event::ItemAdded,
+            "owner",
+            Some(id.clone()),
+            None,
+            None,
+            None,
+        )?;
         Ok(id)
     }
 
@@ -224,7 +234,14 @@ impl Broker {
         self.confirm_owner("delete vault item")?;
         let mut store = self.store()?;
         store.delete(id)?;
-        self.record(Event::ItemDeleted, "owner", Some(id.clone()), None, None, None)?;
+        self.record(
+            Event::ItemDeleted,
+            "owner",
+            Some(id.clone()),
+            None,
+            None,
+            None,
+        )?;
         Ok(())
     }
 
@@ -237,7 +254,7 @@ impl Broker {
         let store = self.store()?;
         let item = store.get(id)?;
         self.record(
-            Event::Rejected,
+            Event::LeaseUsed,
             "owner",
             Some(id.clone()),
             None,
@@ -282,7 +299,7 @@ impl Broker {
             .unwrap_or_default();
         Ok(json!({
             "toml": toml_text,
-            "integrity": self.policy_integrity,
+            "integrity": self.policy_integrity.map(|event| event.to_string()),
         }))
     }
 
@@ -348,8 +365,7 @@ impl Broker {
             return Err(BrokerError::BadRequest("principal is required".into()));
         }
         let mut bytes = [0_u8; 32];
-        getrandom::fill(&mut bytes)
-            .map_err(|error| BrokerError::Transport(error.to_string()))?;
+        getrandom::fill(&mut bytes).map_err(|error| BrokerError::Transport(error.to_string()))?;
         let capability = BASE64.encode(bytes);
         let digest = hex::encode(Sha256::digest(capability.as_bytes()));
         let mut capabilities = self.capabilities()?;
@@ -377,10 +393,7 @@ impl Broker {
     }
 
     fn confirm_owner(&self, reason: &str) -> Result<PresenceMethod, BrokerError> {
-        match self
-            .presence
-            .confirm(reason, self.config.presence_timeout)
-        {
+        match self.presence.confirm(reason, self.config.presence_timeout) {
             Ok(method) => Ok(method),
             Err(error) => {
                 let event = if matches!(error, PresenceError::Denied | PresenceError::Timeout) {
@@ -398,7 +411,9 @@ impl Broker {
 fn describe_approval(info: &ApprovalInfo) -> String {
     match &info.kind {
         ApprovalKind::RegisterAgent { name } => format!("register agent {name}"),
-        ApprovalKind::Lease { item_id, reason, .. } => format!("lease for {item_id}: {reason}"),
+        ApprovalKind::Lease {
+            item_id, reason, ..
+        } => format!("lease for {item_id}: {reason}"),
     }
 }
 
@@ -424,10 +439,7 @@ fn build_item(id: ItemId, input: &ItemInput) -> Item {
 ///
 /// # Errors
 /// Returns broker errors with stable wire codes.
-pub async fn dispatch_owner(
-    broker: &Arc<Broker>,
-    request: &Envelope,
-) -> Result<Value, BrokerError> {
+pub async fn dispatch_owner(broker: &Arc<Broker>, request: &Envelope) -> Result<Value, BrokerError> {
     let params = &request.params;
     match request.method.as_str() {
         "approvals.list" => Ok(serde_json::to_value(broker.owner_approvals_list()?)?),
@@ -526,8 +538,7 @@ fn parse_item_id_value(params: &Value) -> Result<ItemId, BrokerError> {
         .get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| BrokerError::BadRequest("id is required".into()))?;
-    ItemId::try_from(text.to_owned())
-        .map_err(|_| BrokerError::BadRequest("invalid item id".into()))
+    ItemId::try_from(text.to_owned()).map_err(|_| BrokerError::BadRequest("invalid item id".into()))
 }
 
 fn parse_item(params: &Value) -> Result<ItemInput, BrokerError> {
@@ -557,13 +568,19 @@ fn parse_item(params: &Value) -> Result<ItemInput, BrokerError> {
             .and_then(Value::as_str)
             .unwrap_or("untitled")
             .to_owned(),
-        username: params.get("username").and_then(Value::as_str).map(str::to_owned),
+        username: params
+            .get("username")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         secret: params
             .get("secret")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
-        origin: params.get("origin").and_then(Value::as_str).map(str::to_owned),
+        origin: params
+            .get("origin")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         tags: params
             .get("tags")
             .and_then(Value::as_array)
@@ -600,7 +617,10 @@ fn parse_revoke_target(params: &Value) -> Result<RevokeTarget, BrokerError> {
 
 /// Serves one accepted Unix stream on the owner surface.
 #[cfg(unix)]
-pub async fn serve_unix(broker: Arc<Broker>, stream: tokio::net::UnixStream) -> Result<(), BrokerError> {
+pub async fn serve_unix(
+    broker: Arc<Broker>,
+    stream: tokio::net::UnixStream,
+) -> Result<(), BrokerError> {
     super::transport::verify_unix_peer(&stream, super::transport::current_uid())
         .map_err(|error| BrokerError::Transport(error.to_string()))?;
     let (reader, mut writer) = stream.into_split();
@@ -613,7 +633,7 @@ pub async fn serve_unix(broker: Arc<Broker>, stream: tokio::net::UnixStream) -> 
                 let reply = Reply {
                     id: String::new(),
                     result: None,
-                    error: Some(super::protocol::ErrorBody {
+                    error: Some(ErrorBody {
                         code: "BAD_REQUEST".into(),
                         message: error.to_string(),
                         timeout: None,
@@ -635,10 +655,11 @@ pub async fn serve_unix(broker: Arc<Broker>, stream: tokio::net::UnixStream) -> 
             Err(error) => Reply {
                 id: request.id,
                 result: None,
-                error: Some(super::protocol::ErrorBody {
+                error: Some(ErrorBody {
                     code: "BROKER_ERROR".into(),
                     message: error.to_string(),
-                    timeout: matches!(error, BrokerError::Rejected { timeout: true }).then_some(true),
+                    timeout: matches!(error, BrokerError::Rejected { timeout: true })
+                        .then_some(true),
                 }),
             },
         };
@@ -661,7 +682,7 @@ pub async fn serve_tcp(
                 let reply = Reply {
                     id: String::new(),
                     result: None,
-                    error: Some(super::protocol::ErrorBody {
+                    error: Some(ErrorBody {
                         code: "BAD_REQUEST".into(),
                         message: error.to_string(),
                         timeout: None,
@@ -683,7 +704,7 @@ pub async fn serve_tcp(
             let reply = Reply {
                 id: request.id,
                 result: Some(json!({ "authenticated": authenticated })),
-                error: (!authenticated).then(|| super::protocol::ErrorBody {
+                error: (!authenticated).then(|| ErrorBody {
                     code: "UNAUTHENTICATED".into(),
                     message: "transport token required".into(),
                     timeout: None,
@@ -704,7 +725,7 @@ pub async fn serve_tcp(
             Err(error) => Reply {
                 id: request.id,
                 result: None,
-                error: Some(super::protocol::ErrorBody {
+                error: Some(ErrorBody {
                     code: "BROKER_ERROR".into(),
                     message: error.to_string(),
                     timeout: None,
@@ -727,7 +748,10 @@ async fn write_reply_tcp(
     Ok(())
 }
 
-async fn write_reply<W: AsyncWriteExt + Unpin>(writer: &mut W, reply: Reply) -> Result<(), BrokerError> {
+async fn write_reply<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    reply: Reply,
+) -> Result<(), BrokerError> {
     let mut bytes = serde_json::to_vec(&reply)?;
     bytes.push(b'\n');
     writer.write_all(&bytes).await?;

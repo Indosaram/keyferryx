@@ -38,15 +38,14 @@ pub fn device_id(home: &Path) -> Result<DeviceId, IdentityError> {
     let path = home.join(DEVICE_ID_FILE);
     match std::fs::read_to_string(&path) {
         Ok(text) => text.trim().parse().map_err(|_| {
-            IdentityError::InvalidData("device.id is malformed".to_owned())
+            IdentityError::InvalidSecret
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let id = DeviceId::new();
-            std::fs::write(path, id.to_string())
-                .map_err(|write_error| IdentityError::Backend(write_error.to_string()))?;
+            std::fs::write(path, id.to_string())?;
             Ok(id)
         }
-        Err(error) => Err(IdentityError::Backend(error.to_string())),
+        Err(error) => Err(IdentityError::Io(error)),
     }
 }
 

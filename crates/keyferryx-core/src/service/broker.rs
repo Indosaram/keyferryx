@@ -14,18 +14,16 @@ use zeroize::Zeroizing;
 use crate::audit::{Audit, AuditError, Event, Record, WriterGuard, WriterLock};
 use crate::identity::{DeviceId, Identity, IdentityStore};
 use crate::lease::{
-    anchored_min_epoch, issue as issue_lease_token, open_anchored, revoke_all, revoke_item,
-    revoke_lease, revoke_principal, sync_epoch_anchor, Lease, LeaseStateStore, LeaseStoreError,
-    LeasePurpose, Purpose,
+    issue as issue_lease_token, open_anchored, sync_epoch_anchor, Lease, LeaseStateStore,
+    LeaseStoreError, Purpose,
 };
-use crate::policy::{load_policy, Policy, PolicyEngine, PolicyError, PolicyIntegrityEvent, PolicyRequest};
+use crate::policy::{
+    load_policy, Policy, PolicyEngine, PolicyError, PolicyIntegrityEvent, PolicyRequest,
+};
 use crate::presence::{Presence, PresenceError, PresenceMethod};
-use crate::store::{Item, ItemId, SecretString, Store, StoreError};
+use crate::store::{ItemId, SecretString, Store, StoreError};
 
 use super::protocol::{ApprovalInfo, ApprovalKind, ApprovalOutcome, LeaseGrant, WirePurpose};
-use super::transport::TcpEndpoint;
-#[cfg(unix)]
-use super::transport::UnixEndpoint;
 
 /// Maximum time shutdown waits for in-flight requests.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -322,7 +320,7 @@ impl Broker {
         RequestGuard(self)
     }
 
-    fn open_store(home: &Path, identity: &Identity) -> Result<Store<'_>, BrokerError> {
+    fn open_store<'a>(home: &Path, identity: &'a Identity) -> Result<Store<'a>, BrokerError> {
         Ok(Store::open(home, identity, &[identity.recipient()])?)
     }
 

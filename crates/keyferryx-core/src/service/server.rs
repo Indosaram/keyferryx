@@ -46,7 +46,7 @@ async fn run_one(
                         });
                     }
                     Err(error) => {
-                        tracing::warn!(error = %error, "broker socket accept failed");
+                        eprintln!("broker socket accept failed: {error}");
                         break;
                     }
                 }

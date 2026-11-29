@@ -1,14 +1,16 @@
 //! Agent surface dispatch. Every owner-only method is rejected here.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncWriteExt as _, BufReader};
 use uuid::Uuid;
 
 use crate::audit::Event;
-use crate::lease::{revoke_lease, Purpose};
+use crate::lease::{revoke_lease, revoke_principal, Purpose};
 use crate::policy::PolicyDecision;
+use crate::store::ItemId;
 
 use super::broker::{
     from_approval_info, is_forbidden_agent_method, parse_item_id, parse_purpose, presence_error_code,
@@ -18,7 +20,9 @@ use super::protocol::{
     ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseStatus, Principal, Reply,
     Status,
 };
-use super::transport::{read_frame, read_tcp_frame};
+use super::transport::read_frame;
+#[cfg(not(unix))]
+use super::transport::read_tcp_frame;
 
 /// Agent-side methods that have a real implementation in this wave.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

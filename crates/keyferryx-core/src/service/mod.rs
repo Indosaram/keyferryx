@@ -8,9 +8,9 @@ pub mod protocol;
 pub mod server;
 pub mod transport;
 
-pub use agent::{AgentRequest, AgentResponse, Principal};
+pub use agent::AgentMethod;
 pub use broker::{Broker, BrokerConfig, BrokerError};
-pub use protocol::{Envelope, ErrorBody, Reply};
+pub use protocol::{AgentRequest, AgentResponse, Envelope, ErrorBody, Principal, Reply};
 pub use server::{default_endpoints, start_all, stop_all};
 
 /// Key under which registered agent capabilities are persisted in store meta.

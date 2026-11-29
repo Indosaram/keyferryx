@@ -202,8 +202,8 @@ async fn compiled_binary_answers_initialize_and_tools_list_over_stdio() {
             tools_line = Some(line.to_owned());
         }
     }
-    let list: Value = serde_json::from_str(&tools_line.expect("tools/list response"))
-        .expect("parse tools/list");
+    let list: Value =
+        serde_json::from_str(&tools_line.expect("tools/list response")).expect("parse tools/list");
     let tools = list["result"]["tools"].as_array().expect("tool array");
     let mut names: Vec<String> = tools
         .iter()
@@ -246,8 +246,8 @@ async fn connect(
 ) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
     let (server_io, client_io) = duplex(64 * 1024);
     let mcp_client = client;
-    let config = ClientConfig::default()
-        .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
+    let config =
+        ClientConfig::default().with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
     let client = timeout(config.serve(client_io))
         .await
         .expect("client initialize");

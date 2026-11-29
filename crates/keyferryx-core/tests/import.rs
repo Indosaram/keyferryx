@@ -98,8 +98,13 @@ fn bitwarden_encrypted_import_fails_on_wrong_password_or_tampered_mac() {
         "wrong-password",
     );
     assert!(wrong.is_err(), "wrong password must fail");
-    let tampered = BITWARDEN_ENCRYPTED.replace("passwordProtected\": true", "passwordProtected\": false");
-    let result = parse_import(ImportFormat::Bitwarden, tampered.as_bytes(), BITWARDEN_PASSWORD);
+    let tampered =
+        BITWARDEN_ENCRYPTED.replace("passwordProtected\": true", "passwordProtected\": false");
+    let result = parse_import(
+        ImportFormat::Bitwarden,
+        tampered.as_bytes(),
+        BITWARDEN_PASSWORD,
+    );
     assert!(result.is_ok(), "metadata-only edits do not alter the MAC");
     let mut value: Value = serde_json::from_str(BITWARDEN_ENCRYPTED).expect("parse JSON");
     let mut data = value["data"].as_str().expect("data").to_owned();
@@ -149,15 +154,14 @@ async fn owner_import_preserves_items_and_denial_leaves_store_empty() {
     let harness = Harness::accepting();
     let ids = harness
         .broker
-        .owner_import(
-            ImportFormat::Bitwarden,
-            BITWARDEN_PLAIN.as_bytes(),
-            "",
-        )
+        .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "")
         .expect("owner import");
     assert_eq!(ids.len(), 3);
     for id in &ids {
-        let secret = harness.broker.owner_reveal(id).expect("stored imported item");
+        let secret = harness
+            .broker
+            .owner_reveal(id)
+            .expect("stored imported item");
         assert!(!secret.as_str().is_empty());
     }
     let denied = Harness::denying();
@@ -195,7 +199,10 @@ async fn import_method_is_owner_only_and_rejects_bad_requests() {
         None,
     )
     .await;
-    assert_eq!(agent_reply.error.expect("error").code, "METHOD_NOT_AVAILABLE");
+    assert_eq!(
+        agent_reply.error.expect("error").code,
+        "METHOD_NOT_AVAILABLE"
+    );
     let bad = Envelope {
         id: "import-2".to_owned(),
         method: "import".to_owned(),

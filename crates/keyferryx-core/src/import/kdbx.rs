@@ -15,8 +15,8 @@ use crate::store::{Item, ItemKind, SecretString};
 /// Returns an error for unsupported versions, wrong passwords or malformed XML.
 pub fn parse_kdbx(data: &[u8], password: &str) -> Result<Vec<ImportedItem>, ImportError> {
     let key = DatabaseKey::new().with_password(password);
-    let database = Database::parse(data, key)
-        .map_err(|error| ImportError::Kdbx(error.to_string()))?;
+    let database =
+        Database::parse(data, key).map_err(|error| ImportError::Kdbx(error.to_string()))?;
     let group_names = collect_group_names(&database);
     let mut items = Vec::new();
     for entry in database.iter_all_entries() {
@@ -48,7 +48,10 @@ pub fn build_kdbx_fixture(
     }
     let mut bytes = Vec::new();
     database
-        .save(&mut bytes, DatabaseKey::new().with_password("kfx-kdbx-password"))
+        .save(
+            &mut bytes,
+            DatabaseKey::new().with_password("kfx-kdbx-password"),
+        )
         .map_err(|error| ImportError::Kdbx(error.to_string()))?;
     Ok(bytes)
 }

@@ -184,7 +184,9 @@ fn decrypt_payload(
         .next()
         .ok_or_else(|| ImportError::Invalid("missing MAC".to_owned()))?;
     if parts.next().is_some() {
-        return Err(ImportError::Invalid("malformed encrypted payload".to_owned()));
+        return Err(ImportError::Invalid(
+            "malformed encrypted payload".to_owned(),
+        ));
     }
     let (version, iv_text) = header
         .split_once('.')
@@ -194,9 +196,18 @@ fn decrypt_payload(
             "unsupported encrypted payload version {version}"
         )));
     }
-    let iv = BASE64.decode(iv_text).map_err(|error| ImportError::Decrypt(error.to_string()))?;
-    let expected = BASE64.decode(mac).map_err(|error| ImportError::Decrypt(error.to_string()))?;
-    let master = Zeroizing::new(pbkdf2_sha256(password.as_bytes(), salt.as_bytes(), iterations, 32));
+    let iv = BASE64
+        .decode(iv_text)
+        .map_err(|error| ImportError::Decrypt(error.to_string()))?;
+    let expected = BASE64
+        .decode(mac)
+        .map_err(|error| ImportError::Decrypt(error.to_string()))?;
+    let master = Zeroizing::new(pbkdf2_sha256(
+        password.as_bytes(),
+        salt.as_bytes(),
+        iterations,
+        32,
+    ));
     let stretched = Zeroizing::new(pbkdf2_sha256(&master, &iv, 1, 64));
     let (enc_key, mac_key) = stretched.split_at(32);
     let expected_array = <[u8; 32]>::try_from(expected.as_slice())
@@ -207,9 +218,13 @@ fn decrypt_payload(
     if actual != expected_array {
         return Err(ImportError::Decrypt("MAC verification failed".to_owned()));
     }
-    let bytes = BASE64.decode(ciphertext).map_err(|error| ImportError::Decrypt(error.to_string()))?;
+    let bytes = BASE64
+        .decode(ciphertext)
+        .map_err(|error| ImportError::Decrypt(error.to_string()))?;
     if bytes.len() % 16 != 0 {
-        return Err(ImportError::Decrypt("ciphertext is not block aligned".to_owned()));
+        return Err(ImportError::Decrypt(
+            "ciphertext is not block aligned".to_owned(),
+        ));
     }
     let iv_array = <[u8; 16]>::try_from(iv.as_slice())
         .map_err(|_| ImportError::Decrypt("invalid IV length".to_owned()))?;
@@ -228,7 +243,10 @@ fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32, len: usize) -> V
     output
 }
 
-fn convert_item(item: &ExternalItem, folders: &BTreeMap<&str, &str>) -> Result<ImportedItem, ImportError> {
+fn convert_item(
+    item: &ExternalItem,
+    folders: &BTreeMap<&str, &str>,
+) -> Result<ImportedItem, ImportError> {
     let kind_value = item.kind.or(item.kind_camel).unwrap_or(TYPE_LOGIN);
     let kind = match kind_value {
         TYPE_NOTE => ItemKind::Note,
@@ -279,7 +297,10 @@ fn convert_item(item: &ExternalItem, folders: &BTreeMap<&str, &str>) -> Result<I
     if let Some(card) = &item.card {
         fields.insert("card".to_owned(), SecretString::new(card.to_string()));
     }
-    let folder_id = item.folder_id.as_deref().or(item.folder_id_camel.as_deref());
+    let folder_id = item
+        .folder_id
+        .as_deref()
+        .or(item.folder_id_camel.as_deref());
     let tags = folder_id
         .and_then(|id| folders.get(id))
         .map(|name| vec![(*name).to_owned()])

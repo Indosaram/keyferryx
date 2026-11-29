@@ -48,7 +48,9 @@ impl ImportFormat {
         match value.to_ascii_lowercase().as_str() {
             "kdbx" => Ok(Self::Kdbx),
             "bitwarden" | "bitwarden_json" => Ok(Self::Bitwarden),
-            other => Err(ImportError::Invalid(format!("unknown import format {other}"))),
+            other => Err(ImportError::Invalid(format!(
+                "unknown import format {other}"
+            ))),
         }
     }
 }

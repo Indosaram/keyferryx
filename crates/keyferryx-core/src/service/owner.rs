@@ -546,7 +546,8 @@ pub async fn dispatch_owner(
                 .get("data")
                 .and_then(Value::as_str)
                 .ok_or_else(|| BrokerError::BadRequest("data is required".into()))?;
-            let data = BASE64.decode(encoded)
+            let data = BASE64
+                .decode(encoded)
                 .map_err(|error| BrokerError::BadRequest(error.to_string()))?;
             let password = params
                 .get("password")

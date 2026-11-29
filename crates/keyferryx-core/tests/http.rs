@@ -438,9 +438,7 @@ fn wildcard_allow_matches_only_subdomains() {
         "api.example.com",
         &allow
     ));
-    assert!(
-        !keyferryx_core::service::http_policy::host_allowed_for_test("example.com", &allow)
-    );
+    assert!(!keyferryx_core::service::http_policy::host_allowed_for_test("example.com", &allow));
     assert!(
         !keyferryx_core::service::http_policy::host_allowed_for_test("evil-example.com", &allow)
     );

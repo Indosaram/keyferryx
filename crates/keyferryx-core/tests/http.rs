@@ -5,14 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use keyferryx_core::identity::{DeviceId, FileStore};
-use keyferryx_core::presence::{PresenceError, ScriptedPresence};
+use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
-use keyferryx_core::service::{
-    default_endpoints, start_all, stop_all, Broker, BrokerConfig, Envelope, Principal,
-};
+use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Principal};
 use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::{json, Value};
-use tokio::task::JoinSet;
 use tokio::time::timeout;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
@@ -23,6 +20,7 @@ const TITLE: &str = "http key";
 const HEADER: &str = "Authorization";
 const PRINCIPAL: &str = "agent:cli:http-agent";
 
+/// Matches only when the broker-owned header is absent or carries another value.
 struct NoHeader(String);
 
 impl Match for NoHeader {
@@ -39,38 +37,32 @@ struct Harness {
     home: PathBuf,
     broker: Arc<Broker>,
     principal: Principal,
-    tasks: JoinSet<()>,
 }
 
 impl Harness {
-    async fn new() -> Self {
+    fn new() -> Self {
         let home = std::env::temp_dir().join(format!("kfx-http-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
         let store = Arc::new(FileStore::new(&home).expect("file identity store"));
         let device = DeviceId::new();
         let config = BrokerConfig::new(home.clone(), device, store)
             .approval_timeout(Duration::from_secs(5))
+            .presence_timeout(Duration::from_secs(5))
             .machine_id("test-machine".to_owned());
         let presence = Arc::new(ScriptedPresence::new(
-            std::iter::repeat_with(|| Err(PresenceError::Denied)).take(64),
+            std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(64),
         ));
         let broker = Broker::start(config, presence).expect("broker start");
         let capability = broker
             .owner_mint_session_capability(PRINCIPAL)
             .expect("register agent capability");
-        let principal = Principal::Agent {
-            name: PRINCIPAL.to_owned(),
-            capability,
-        };
-        let endpoints = default_endpoints(&home).expect("endpoints");
-        let tasks = start_all(Arc::clone(&broker), endpoints)
-            .await
-            .expect("start listeners");
         Self {
             home,
             broker,
-            principal,
-            tasks,
+            principal: Principal::Agent {
+                name: PRINCIPAL.to_owned(),
+                capability,
+            },
         }
     }
 
@@ -121,7 +113,7 @@ impl Harness {
                 "reason": "http test",
             }),
         };
-        let result = timeout(
+        let reply = timeout(
             STEP,
             keyferryx_core::service::agent::dispatch(
                 &self.broker,
@@ -134,13 +126,10 @@ impl Harness {
         .expect("lease within bound")
         .expect("lease request");
         approver.await.expect("approver task");
-        result["token"].as_str().expect("lease token").to_owned()
+        reply["token"].as_str().expect("lease token").to_owned()
     }
 
-    async fn request(
-        &mut self,
-        params: Value,
-    ) -> Result<Value, keyferryx_core::service::BrokerError> {
+    async fn request(&mut self, params: Value) -> Result<Value, keyferryx_core::service::BrokerError> {
         let envelope = Envelope {
             id: "http".to_owned(),
             method: "http_request".to_owned(),
@@ -159,11 +148,17 @@ impl Harness {
         .expect("http within bound")
     }
 
+    fn deny_events(&self) -> usize {
+        self.broker
+            .owner_audit_tail(100)
+            .expect("audit tail")
+            .iter()
+            .filter(|line| line.contains("\"event\":\"lease_denied\""))
+            .count()
+    }
+
     async fn shutdown(self) {
         self.broker.shutdown().await.expect("shutdown");
-        timeout(STEP, stop_all(self.tasks))
-            .await
-            .expect("listener tasks stop within bound");
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }
@@ -175,20 +170,6 @@ fn error_code(error: &keyferryx_core::service::BrokerError) -> &'static str {
         }
         _ => "UNEXPECTED_ERROR",
     }
-}
-
-fn result(reply: &Value) -> &Value {
-    reply
-}
-
-fn deny_events(harness: &Harness) -> usize {
-    harness
-        .broker
-        .owner_audit_tail(100)
-        .expect("audit tail")
-        .iter()
-        .filter(|line| line.contains("\"event\":\"lease_denied\""))
-        .count()
 }
 
 fn host(server: &MockServer) -> String {
@@ -206,13 +187,19 @@ fn allow(server: &MockServer) -> Vec<String> {
     vec![host(server)]
 }
 
+/// Re-points a mock server URI at `name` on the same port, so one test can
+/// redirect to a host the lease does not allow without leaving the loopback.
+fn uri_as(server: &MockServer, name: &str) -> String {
+    let port = server.uri().rsplit(':').next().expect("port").to_owned();
+    format!("http://{name}:{port}")
+}
+
 #[tokio::test]
 async fn allowed_get_injects_header_and_redacts_echo() {
     let server = MockServer::start().await;
-    let expected = format!("Bearer {SECRET}");
     Mock::given(method("GET"))
         .and(path("/echo"))
-        .and(header(HEADER, expected.as_str()))
+        .and(header(HEADER, SECRET))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string(format!("echo={SECRET}"))
@@ -221,7 +208,7 @@ async fn allowed_get_injects_header_and_redacts_echo() {
         .expect(1)
         .mount(&server)
         .await;
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("11111111-1111-4111-8111-111111111111");
     let token = harness.lease(&id, allow(&server)).await;
     let reply = harness
@@ -235,9 +222,10 @@ async fn allowed_get_injects_header_and_redacts_echo() {
         .await
         .expect("http request");
     let marker = format!("[REDACTED:{TITLE}]");
-    assert_eq!(result(&reply)["body"], json!(format!("echo={marker}")));
-    assert_eq!(result(&reply)["headers"]["x-echo"], json!(marker));
-    assert_eq!(deny_events(&harness), 0);
+    assert_eq!(reply["status"], json!(200));
+    assert_eq!(reply["body"], json!(format!("echo={marker}")));
+    assert_eq!(reply["headers"]["x-echo"], json!(marker));
+    assert_eq!(harness.deny_events(), 0);
     harness.shutdown().await;
 }
 
@@ -251,7 +239,7 @@ async fn body_template_is_sent_literally() {
         .expect(1)
         .mount(&server)
         .await;
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("22222222-2222-4222-8222-222222222222");
     let token = harness.lease(&id, allow(&server)).await;
     let reply = harness
@@ -264,7 +252,7 @@ async fn body_template_is_sent_literally() {
         }))
         .await
         .expect("http request");
-    assert_eq!(result(&reply)["body"], json!("ok"));
+    assert_eq!(reply["body"], json!("ok"));
     harness.shutdown().await;
 }
 
@@ -276,7 +264,7 @@ async fn agent_header_override_is_refused_before_any_http_call() {
         .expect(0)
         .mount(&server)
         .await;
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("33333333-3333-4333-8333-333333333333");
     let token = harness.lease(&id, allow(&server)).await;
     let error = harness
@@ -289,13 +277,13 @@ async fn agent_header_override_is_refused_before_any_http_call() {
         .await
         .expect_err("forbidden header must fail");
     assert_eq!(error_code(&error), "FORBIDDEN_HEADER_OVERRIDE");
-    assert_eq!(deny_events(&harness), 1);
+    assert_eq!(harness.deny_events(), 1);
     harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn disallowed_host_is_refused_before_any_http_call() {
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("44444444-4444-4444-8444-444444444444");
     let token = harness
         .lease(&id, vec!["allowed.example.test".to_owned()])
@@ -310,13 +298,13 @@ async fn disallowed_host_is_refused_before_any_http_call() {
         .await
         .expect_err("disallowed host must fail");
     assert_eq!(error_code(&error), "HOST_NOT_ALLOWED");
-    assert_eq!(deny_events(&harness), 1);
+    assert_eq!(harness.deny_events(), 1);
     harness.shutdown().await;
 }
 
 #[tokio::test]
 async fn plain_http_to_non_loopback_is_refused() {
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("55555555-5555-4555-8555-555555555555");
     let token = harness.lease(&id, vec!["example.com".to_owned()]).await;
     let error = harness
@@ -329,7 +317,7 @@ async fn plain_http_to_non_loopback_is_refused() {
         .await
         .expect_err("insecure scheme must fail");
     assert_eq!(error_code(&error), "INSECURE_SCHEME");
-    assert_eq!(deny_events(&harness), 1);
+    assert_eq!(harness.deny_events(), 1);
     harness.shutdown().await;
 }
 
@@ -338,7 +326,7 @@ async fn cross_origin_redirect_drops_secret_header() {
     let second = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/next"))
-        .and(NoHeader(format!("Bearer {SECRET}")))
+        .and(NoHeader(SECRET.to_owned()))
         .respond_with(ResponseTemplate::new(200).set_body_string("second"))
         .expect(1)
         .mount(&second)
@@ -346,18 +334,16 @@ async fn cross_origin_redirect_drops_secret_header() {
     let first = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/start"))
-        .and(header(HEADER, format!("Bearer {SECRET}")))
+        .and(header(HEADER, SECRET))
         .respond_with(
             ResponseTemplate::new(302).insert_header("Location", format!("{}/next", second.uri())),
         )
         .expect(1)
         .mount(&first)
         .await;
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("66666666-6666-4666-8666-666666666666");
-    let mut next = allow(&first);
-    next.extend(allow(&second));
-    let token = harness.lease(&id, next).await;
+    let token = harness.lease(&id, allow(&second)).await;
     let reply = harness
         .request(json!({
             "lease_token": token,
@@ -367,7 +353,7 @@ async fn cross_origin_redirect_drops_secret_header() {
         }))
         .await
         .expect("http request");
-    assert_eq!(result(&reply)["body"], json!("second"));
+    assert_eq!(reply["body"], json!("second"));
     harness.shutdown().await;
 }
 
@@ -381,13 +367,14 @@ async fn redirect_to_disallowed_host_is_refused_before_contact() {
         .await;
     let first = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("Location", format!("{}/next", second.uri())),
-        )
+        .respond_with(ResponseTemplate::new(302).insert_header(
+            "Location",
+            format!("{}/next", uri_as(&second, "localhost")),
+        ))
         .expect(1)
         .mount(&first)
         .await;
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("77777777-7777-4777-8777-777777777777");
     let token = harness.lease(&id, allow(&first)).await;
     let error = harness
@@ -400,7 +387,7 @@ async fn redirect_to_disallowed_host_is_refused_before_contact() {
         .await
         .expect_err("redirect to disallowed host must fail");
     assert_eq!(error_code(&error), "HOST_NOT_ALLOWED");
-    assert_eq!(deny_events(&harness), 1);
+    assert_eq!(harness.deny_events(), 1);
     harness.shutdown().await;
 }
 
@@ -412,7 +399,7 @@ async fn oversized_response_is_refused() {
         .expect(1)
         .mount(&server)
         .await;
-    let mut harness = Harness::new().await;
+    let mut harness = Harness::new();
     let id = harness.item("88888888-8888-4888-8888-888888888888");
     let token = harness.lease(&id, allow(&server)).await;
     let error = harness
@@ -425,7 +412,7 @@ async fn oversized_response_is_refused() {
         .await
         .expect_err("oversized response must fail");
     assert_eq!(error_code(&error), "RESPONSE_TOO_LARGE");
-    assert_eq!(deny_events(&harness), 1);
+    assert_eq!(harness.deny_events(), 1);
     harness.shutdown().await;
 }
 

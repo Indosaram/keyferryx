@@ -330,7 +330,7 @@ impl Broker {
     }
 
     /// Counts one in-flight request; the guard decrements on drop.
-    pub(crate) fn enter_request(&self) -> RequestGuard {
+    pub(crate) fn enter_request(&self) -> RequestGuard<'_> {
         self.inflight.fetch_add(1, Ordering::AcqRel);
         RequestGuard(self)
     }

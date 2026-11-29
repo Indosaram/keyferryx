@@ -13,7 +13,7 @@ use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
 use rmcp::handler::client::ClientHandler;
-use rmcp::model::{CallToolRequestParams, ClientConfig};
+use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion};
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
 use tokio::io::{duplex, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -192,12 +192,18 @@ async fn compiled_binary_answers_initialize_and_tools_list_over_stdio() {
     timeout(exchange).await.expect("stdio exchange");
     child.kill().await.expect("stop child");
     // Then: tools/list is valid JSON-RPC with exactly the seven agent tools.
-    assert!(transcript.contains("\"tools\""));
-    let list_line = transcript
-        .lines()
-        .find(|line| line.contains("\"tools\""))
-        .expect("tools/list response");
-    let list: Value = serde_json::from_str(list_line).expect("parse tools/list");
+    let mut tools_line = None;
+    for line in transcript.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_str(line).expect("valid JSON-RPC frame");
+        if value["result"]["tools"].is_array() {
+            tools_line = Some(line.to_owned());
+        }
+    }
+    let list: Value = serde_json::from_str(&tools_line.expect("tools/list response"))
+        .expect("parse tools/list");
     let tools = list["result"]["tools"].as_array().expect("tool array");
     let mut names: Vec<String> = tools
         .iter()
@@ -240,7 +246,9 @@ async fn connect(
 ) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
     let (server_io, client_io) = duplex(64 * 1024);
     let mcp_client = client;
-    let client = timeout(TestClient.serve(client_io))
+    let config = ClientConfig::default()
+        .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
+    let client = timeout(config.serve(client_io))
         .await
         .expect("client initialize");
     tokio::spawn(async move {

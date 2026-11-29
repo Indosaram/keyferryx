@@ -43,7 +43,19 @@ impl IdentityStore for SyncMemoryStore {
 const STEP: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
-struct BrokerClient(Arc<Broker>);
+struct BrokerClient {
+    broker: Arc<Broker>,
+    capability: String,
+}
+
+impl BrokerClient {
+    fn new(broker: Arc<Broker>) -> Self {
+        let capability = broker
+            .owner_mint_session_capability("agent:mcp:*")
+            .expect("mint MCP agent capability");
+        Self { broker, capability }
+    }
+}
 
 impl McpAgentClient for BrokerClient {
     fn call(
@@ -57,6 +69,9 @@ impl McpAgentClient for BrokerClient {
                     .map_err(io::Error::other)?,
             );
             let mut reader = BufReader::new(reader);
+            if request.method == "hello" {
+                request.params["capability"] = json!(self.capability);
+            }
             let line = serde_json::to_string(&request).map_err(io::Error::other)?;
             writer
                 .write_all(format!("{line}\n").as_bytes())
@@ -103,7 +118,7 @@ impl Harness {
     }
 
     fn client(&self) -> BrokerClient {
-        BrokerClient(Arc::clone(&self.broker))
+        BrokerClient::new(Arc::clone(&self.broker))
     }
 
     async fn add_item(&self, id: &str, deny: bool) -> ItemId {

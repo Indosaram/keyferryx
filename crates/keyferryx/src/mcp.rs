@@ -5,13 +5,15 @@ use std::env;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
 
 use keyferryx_core::service::{Envelope, Reply};
-use keyferryx_core::store::schema::default_home;
+use keyferryx_core::store::default_home;
 use rmcp::{
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock},
-    tool, tool_router, ServerHandler, ServiceExt,
+    tool, tool_router, ServiceExt,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -27,8 +29,10 @@ pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// methods.
 pub trait McpAgentClient: Send + Sync {
     /// Sends one request and returns its reply.
-    fn call(&self, request: Envelope)
-        -> impl Future<Output = Result<Reply, io::Error>> + Send + '_;
+    fn call(
+        &self,
+        request: Envelope,
+    ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>>;
 }
 
 /// Connects to the standalone broker's agent socket: Unix domain socket, or loopback TCP with
@@ -77,7 +81,11 @@ impl SocketAgentClient {
 }
 
 impl McpAgentClient for SocketAgentClient {
-    async fn call(&self, mut request: Envelope) -> Result<Reply, io::Error> {
+    fn call(
+        &self,
+        mut request: Envelope,
+    ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
+        Box::pin(async move {
         if request.method == "hello" {
             if let Some(capability) = &self.capability {
                 request.params["capability"] = json!(capability);
@@ -157,14 +165,15 @@ impl McpAgentClient for SocketAgentClient {
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))??;
             serde_json::from_str(&response).map_err(io::Error::other)?
-        };
-        Ok(reply)
+            };
+            Ok(reply)
+        })
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct KeyferryxMcp {
-    client: std::sync::Arc<dyn McpAgentClient>,
+    client: Arc<dyn McpAgentClient>,
     browser_fill: bool,
 }
 
@@ -247,18 +256,21 @@ struct BrowserFillRequest {
 #[tool_router(server_handler)]
 impl KeyferryxMcp {
     /// Run the MCP stdio server over an injected agent-surface client.
-    pub async fn serve(client: std::sync::Arc<dyn McpAgentClient>) -> Result<(), rmcp::ErrorData> {
+    pub async fn serve(client: Arc<dyn McpAgentClient>) -> Result<(), String> {
         let reply = Self::request(client.as_ref(), "hello", json!({}))
             .await
-            .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None))?;
+            .map_err(|error| error.to_string())?;
         let browser_fill = Self::advertises_browser_fill(&reply);
         let server = Self {
             client,
             browser_fill,
         };
         let (stdin, stdout) = rmcp::transport::stdio();
-        let service = server.serve((stdin, stdout)).await?;
-        service.waiting().await?;
+        let service = server
+            .serve((stdin, stdout))
+            .await
+            .map_err(|error| error.to_string())?;
+        service.waiting().await.map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -445,7 +457,7 @@ impl KeyferryxMcp {
 ///
 /// # Errors
 /// Returns an MCP protocol error when initialization or the stdio service fails.
-pub async fn run_stdio(client: std::sync::Arc<dyn McpAgentClient>) -> Result<(), rmcp::ErrorData> {
+pub async fn run_stdio(client: Arc<dyn McpAgentClient>) -> Result<(), String> {
     KeyferryxMcp::serve(client).await
 }
 
@@ -453,6 +465,6 @@ pub async fn run_stdio(client: std::sync::Arc<dyn McpAgentClient>) -> Result<(),
 ///
 /// # Errors
 /// Returns an MCP protocol error when initialization or the stdio service fails.
-pub async fn run_default_stdio() -> Result<(), rmcp::ErrorData> {
-    run_stdio(std::sync::Arc::new(SocketAgentClient::from_env())).await
+pub async fn run_default_stdio() -> Result<(), String> {
+    run_stdio(Arc::new(SocketAgentClient::from_env())).await
 }

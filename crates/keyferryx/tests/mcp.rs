@@ -1,6 +1,8 @@
 //! MCP stdio integration tests over the real JSON-RPC wire.
 
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,25 +26,30 @@ const STEP: Duration = Duration::from_secs(5);
 struct BrokerClient(Arc<Broker>);
 
 impl McpAgentClient for BrokerClient {
-    async fn call(&self, request: Envelope) -> Result<Reply, io::Error> {
-        let (reader, mut writer) = tokio::io::split(
-            UnixStream::connect(self.0.home().join("agent.sock"))
+    fn call(
+        &self,
+        request: Envelope,
+    ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
+        Box::pin(async move {
+            let (reader, mut writer) = tokio::io::split(
+                UnixStream::connect(self.0.home().join("agent.sock"))
+                    .await
+                    .map_err(io::Error::other)?,
+            );
+            let mut reader = BufReader::new(reader);
+            let line = serde_json::to_string(&request).map_err(io::Error::other)?;
+            writer
+                .write_all(format!("{line}\n").as_bytes())
                 .await
-                .map_err(io::Error::other)?,
-        );
-        let mut reader = BufReader::new(reader);
-        let line = serde_json::to_string(&request).map_err(io::Error::other)?;
-        writer
-            .write_all(format!("{line}\n").as_bytes())
-            .await
-            .map_err(io::Error::other)?;
-        writer.flush().await.map_err(io::Error::other)?;
-        let mut reply = String::new();
-        tokio::time::timeout(STEP, reader.read_line(&mut reply))
-            .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))?
-            .map_err(io::Error::other)?;
-        serde_json::from_str(&reply).map_err(io::Error::other)
+                .map_err(io::Error::other)?;
+            writer.flush().await.map_err(io::Error::other)?;
+            let mut reply = String::new();
+            tokio::time::timeout(STEP, reader.read_line(&mut reply))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))?
+                .map_err(io::Error::other)?;
+            serde_json::from_str(&reply).map_err(io::Error::other)
+        })
     }
 }
 
@@ -368,16 +375,21 @@ mod fake {
     pub struct HelloClient;
 
     impl McpAgentClient for HelloClient {
-        async fn call(&self, request: Envelope) -> Result<Reply, io::Error> {
+        fn call(
+            &self,
+            request: Envelope,
+        ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
             let result = if request.method == "hello" {
                 json!({"principal": "agent:test", "capabilities": [], "version": "v1"})
             } else {
                 json!({})
             };
-            Ok(Reply {
-                id: request.id,
-                result: Some(result),
-                error: None,
+            Box::pin(async move {
+                Ok(Reply {
+                    id: request.id,
+                    result: Some(result),
+                    error: None,
+                })
             })
         }
     }

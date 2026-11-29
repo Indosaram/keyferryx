@@ -14,6 +14,12 @@ allow = [
 confidence-threshold = 0.8
 
 [advisories]
+# RUSTSEC-2026-0459 requires a crafted -wal file next to the database.
+# keyferryx only opens its own vault.db with journal_mode=DELETE; it never
+# creates WAL files or ingests databases from other parties.
+ignore = [
+  { id = "RUSTSEC-2026-0459", reason = "vault is local-only and never opened with a WAL file" },
+]
 
 [bans]
 multiple-versions = "warn"

@@ -262,7 +262,14 @@ struct BrowserFillRequest {
 #[tool_router(server_handler)]
 impl KeyferryxMcp {
     /// Run the MCP stdio server over an injected agent-surface client.
-    pub async fn serve(client: Arc<dyn McpAgentClient>) -> Result<(), String> {
+    pub async fn serve<T, E, A>(
+        client: Arc<dyn McpAgentClient>,
+        transport: T,
+    ) -> Result<rmcp::service::RunningService<rmcp::RoleServer, Self>, String>
+    where
+        T: rmcp::transport::IntoTransport<rmcp::RoleServer, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
         let reply = Self::request(client.as_ref(), "hello", json!({}))
             .await
             .map_err(|error| error.to_string())?;
@@ -271,13 +278,11 @@ impl KeyferryxMcp {
             client,
             browser_fill,
         };
-        let (stdin, stdout) = rmcp::transport::stdio();
         let service = server
-            .serve((stdin, stdout))
+            .serve(transport)
             .await
             .map_err(|error| error.to_string())?;
-        service.waiting().await.map_err(|error| error.to_string())?;
-        Ok(())
+        Ok(service)
     }
 
     fn advertises_browser_fill(reply: &Reply) -> bool {
@@ -462,18 +467,29 @@ impl KeyferryxMcp {
     }
 }
 
-/// Runs the MCP server on the process's stdin/stdout using a supplied agent client.
+/// Serves MCP on an already-created transport using a supplied agent client.
 ///
 /// # Errors
-/// Returns an MCP protocol error when initialization or the stdio service fails.
-pub async fn run_stdio(client: Arc<dyn McpAgentClient>) -> Result<(), String> {
-    KeyferryxMcp::serve(client).await
+/// Returns an MCP protocol error when initialization fails.
+pub async fn serve_agent_client<T, E, A>(
+    client: Arc<dyn McpAgentClient>,
+    transport: T,
+) -> Result<rmcp::service::RunningService<rmcp::RoleServer, KeyferryxMcp>, String>
+where
+    T: rmcp::transport::IntoTransport<rmcp::RoleServer, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    KeyferryxMcp::serve(client, transport).await
 }
 
-/// Runs the MCP server against the standalone or Ferryx-injected agent socket.
+/// Runs the MCP server on stdin/stdout against the standalone or Ferryx-injected agent socket.
 ///
 /// # Errors
 /// Returns an MCP protocol error when initialization or the stdio service fails.
-pub async fn run_default_stdio() -> Result<(), String> {
-    run_stdio(Arc::new(SocketAgentClient::from_env())).await
+pub async fn run_stdio() -> Result<(), String> {
+    let client = Arc::new(SocketAgentClient::from_env());
+    let (stdin, stdout) = rmcp::transport::stdio();
+    let service = serve_agent_client(client, (stdin, stdout)).await?;
+    service.waiting().await.map_err(|error| error.to_string())?;
+    Ok(())
 }

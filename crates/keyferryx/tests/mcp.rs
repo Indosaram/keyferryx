@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use keyferryx::mcp::{run_stdio, McpAgentClient};
+use keyferryx::mcp::{serve_agent_client, McpAgentClient};
 use keyferryx_core::identity::{DeviceId, FileStore};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
@@ -63,7 +63,6 @@ impl ClientHandler for TestClient {
 }
 
 struct Harness {
-    home: Arc<tempfile::TempDir>,
     broker: Arc<Broker>,
     tasks: tokio::task::JoinSet<()>,
 }
@@ -87,7 +86,6 @@ impl Harness {
             .await
             .expect("listeners");
         Self {
-            home,
             broker,
             tasks: listeners,
         }
@@ -225,8 +223,12 @@ async fn connect(
         .await
         .expect("client initialize");
     tokio::spawn(async move {
-        let service = run_stdio(mcp_client).await.expect("MCP server start");
-        drop(service);
+        serve_agent_client(mcp_client, server_io)
+            .await
+            .expect("MCP server start")
+            .waiting()
+            .await
+            .expect("MCP server end");
     });
     client
 }

@@ -163,7 +163,6 @@ action = "allow"
     ));
 }
 
-
 #[test]
 fn interpreter_exec_forces_ask_even_when_an_allow_rule_matches() {
     let item = Uuid::new_v4();
@@ -190,7 +189,6 @@ action = "allow"
         ));
     }
 }
-
 
 #[test]
 fn interpreter_exec_does_not_downgrade_a_deny_rule() {

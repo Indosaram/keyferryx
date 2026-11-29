@@ -93,5 +93,8 @@ action = "allow"
     ));
 
     assert!(matches!(denied, PolicyDecision::Deny { .. }), "{denied:?}");
-    assert!(matches!(allowed, PolicyDecision::Allow { .. }), "{allowed:?}");
+    assert!(
+        matches!(allowed, PolicyDecision::Allow { .. }),
+        "{allowed:?}"
+    );
 }

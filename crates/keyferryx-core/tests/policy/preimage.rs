@@ -4,7 +4,7 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use keyferryx_core::{
     identity::Identity,
     policy::{
-        apply_policy_toml, load_policy, load_policy_with_min_revision, PolicyDecision, PolicyEngine,
+        apply_policy_toml, load_policy_with_min_revision, PolicyDecision, PolicyEngine,
         PolicyIntegrityEvent, PolicyPurposeKind,
     },
 };
@@ -50,7 +50,10 @@ fn stored_signature_covers_version_revision_and_toml() {
     let bare_toml = verifying_key(&identity).verify(toml.as_bytes(), &sig);
 
     assert!(bound.is_ok(), "signature must cover the full preimage");
-    assert!(bare_toml.is_err(), "signature must not be a bare TOML signature");
+    assert!(
+        bare_toml.is_err(),
+        "signature must not be a bare TOML signature"
+    );
     drop(store);
     std::fs::remove_dir_all(home).expect("remove temp home");
 }

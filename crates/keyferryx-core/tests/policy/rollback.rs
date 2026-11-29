@@ -3,8 +3,8 @@ use ed25519_dalek::VerifyingKey;
 use keyferryx_core::{
     identity::Identity,
     policy::{
-        apply_policy_toml, load_policy, load_policy_with_min_revision, PolicyDecision, PolicyEngine,
-        PolicyIntegrityEvent, PolicyPurposeKind,
+        apply_policy_toml, load_policy, load_policy_with_min_revision, PolicyDecision,
+        PolicyEngine, PolicyIntegrityEvent, PolicyPurposeKind,
     },
 };
 use rusqlite::Connection;

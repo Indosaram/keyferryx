@@ -110,7 +110,7 @@ fn spawn_surface(
     tasks: &mut tokio::task::JoinSet<()>,
     broker: Arc<Broker>,
     agent: bool,
-    shutdown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
 ) {
     let path: PathBuf = if agent {
         socket_path(&broker.home(), Surface::Agent)
@@ -331,8 +331,8 @@ async fn manifest_declares_secret_free_add_and_required_commands() {
     }
 }
 
-#[test]
-fn client_calls_only_the_selected_surface() {
+#[tokio::test]
+async fn client_calls_only_the_selected_surface() {
     // Given
     let transport = RecordingTransport::default();
     // When

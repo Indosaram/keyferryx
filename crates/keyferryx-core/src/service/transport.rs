@@ -37,17 +37,13 @@ pub const fn verify_peer_uid(expected: u32, actual: u32) -> bool {
 /// Returns an error when peer credentials cannot be read or do not match.
 #[cfg(unix)]
 pub fn verify_unix_peer(stream: &tokio::net::UnixStream, expected_uid: u32) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-
     #[cfg(target_os = "linux")]
     let peer_uid = {
-        use nix::sys::socket::getsockopt;
-        let credentials: nix::sys::socket::sockopt::PeerCredentials =
-            getsockopt(stream.as_raw_fd())?;
-        credentials.uid()
+        use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+        getsockopt(stream, PeerCredentials)?.uid()
     };
     #[cfg(not(target_os = "linux"))]
-    let peer_uid = nix::unistd::getpeereid(stream.as_raw_fd())?.0.as_raw();
+    let peer_uid = nix::unistd::getpeereid(stream)?.0.as_raw();
 
     if verify_peer_uid(expected_uid, peer_uid) {
         Ok(())
@@ -144,6 +140,8 @@ impl UnixEndpoint {
 
 #[cfg(unix)]
 fn remove_stale(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt as _;
+
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_socket() => std::fs::remove_file(path),
         Ok(_) => Err(io::Error::new(

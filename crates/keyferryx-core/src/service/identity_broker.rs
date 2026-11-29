@@ -11,8 +11,8 @@ const DEVICE_ID_FILE: &str = "device.id";
 ///
 /// # Errors
 /// Returns identity or filesystem errors when no usable store can be opened.
-pub fn identity_store(home: &Path) -> Result<Arc<dyn IdentityStore>, IdentityError> {
-    let keyring: Arc<dyn IdentityStore> = Arc::new(KeyringStore);
+pub fn identity_store(home: &Path) -> Result<Arc<dyn IdentityStore + Send + Sync>, IdentityError> {
+    let keyring: Arc<dyn IdentityStore + Send + Sync> = Arc::new(KeyringStore);
     if cfg!(target_os = "linux") || std::env::var_os("KEYFERRYX_ALLOW_FILE_IDENTITY").is_some() {
         match FileStore::new(home) {
             Ok(file) => Ok(Arc::new(file)),

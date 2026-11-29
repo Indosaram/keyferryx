@@ -1,0 +1,42 @@
+omarchy: cores=12 load=3.62 freeRAM=3G/min=8G freeDisk=434G/min=15G builds=0 idle=0
+omarchy2: cores=12 load=0.12 freeRAM=11G/min=8G freeDisk=91G/min=15G builds=0 idle=1
+nirvana-build: cores=16 load=1.00 freeRAM=27G/min=8G freeDisk=0G/min=15G builds=0 idle=0
+vultr-build: cores=6 load=0.00 freeRAM=14G/min=8G freeDisk=34G/min=15G builds=1 idle=0
+maho-win: cores=12 load=0.36 freeRAM=21G/min=8G freeDisk=12G/min=15G builds=0 idle=0
+instabox: cores=4 load=0.02 freeRAM=7G/min=4G freeDisk=2G/min=3G builds=0 idle=0
+salad: not a shell target (SaladCloud org; 46 of quota free) - listed for reference, never auto-picked
+maho-mac: cores=12 load=2.86 freeRAM=6G/min=4G freeDisk=21G/min=12G builds=0 idle=1
+build-remote: omarchy2 (ssh-unix) <- 'sh' '-c' 'export PATH="$HOME/.cargo/bin:$PATH"; export TMPDIR="$HOME/.cache/vtmp"; cd ~/code/keyferryx; git checkout -q -f --detach 566d9d1; export KEYFERRYX_ALLOW_FILE_IDENTITY=1; cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | grep -E "error" '
+crates/keyferryx-core/src/service/agent.rs:330:60: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/agent.rs:429:35: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/agent.rs:430:25: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/broker.rs:260:34: error[E0599]: no method named `open_store` found for reference `&std::sync::Arc<service::broker::Broker>` in the current scope: this is an associated function, not a method
+crates/keyferryx-core/src/service/owner.rs:73:18: error[E0616]: field `approvals` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:82:24: error[E0616]: field `presence` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:84:22: error[E0616]: field `config` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:119:26: error[E0308]: mismatched types: expected `&Arc<Broker>`, found `&Broker`
+crates/keyferryx-core/src/service/owner.rs:632:78: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/owner.rs:760:35: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/owner.rs:761:25: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/server.rs:25:21: error: future cannot be sent between threads safely: future created by async block is not `Send`
+crates/keyferryx-core/src/service/server.rs:44:38: error: future cannot be sent between threads safely: future created by async block is not `Send`
+crates/keyferryx-core/src/service/agent.rs:440:18: error[E0624]: method `take_pending` is private: private method
+crates/keyferryx-core/src/service/broker.rs:219:95: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<identity::IdentityError>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/broker.rs:510:27: error[E0308]: mismatched types: expected `PolicyPurposeKind`, found `&str`
+crates/keyferryx-core/src/service/owner.rs:54:14: error[E0616]: field `approvals` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:261:18: error[E0308]: mismatched types: expected `String`, found `&str`
+crates/keyferryx-core/src/service/owner.rs:262:18: error[E0308]: mismatched types: expected `String`, found `&str`
+crates/keyferryx-core/src/service/owner.rs:274:73: error[E0616]: field `identity` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:276:14: error[E0616]: field `policy` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:285:18: error[E0308]: mismatched types: expected `String`, found `&str`
+crates/keyferryx-core/src/service/owner.rs:302:31: error[E0616]: field `policy_integrity` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:396:20: error[E0616]: field `presence` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/owner.rs:396:50: error[E0616]: field `config` of struct `service::broker::Broker` is private: private field
+crates/keyferryx-core/src/service/protocol.rs:60:41: error[E0609]: no field `capability` on type `&service::protocol::Principal`: unknown field
+crates/keyferryx-core/src/service/server.rs:73:56: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/server.rs:74:56: error[E0277]: `?` couldn't convert the error to `service::broker::BrokerError`: the trait `std::convert::From<std::io::Error>` is not implemented for `service::broker::BrokerError`
+crates/keyferryx-core/src/service/transport.rs:46:13: error[E0061]: this function takes 2 arguments but 1 argument was supplied
+crates/keyferryx-core/src/service/transport.rs:47:21: error[E0599]: no method named `uid` found for struct `nix::sys::socket::sockopt::PeerCredentials` in the current scope: method not found in `nix::sys::socket::sockopt::PeerCredentials`
+crates/keyferryx-core/src/service/transport.rs:148:46: error[E0599]: no method named `is_socket` found for struct `std::fs::FileType` in the current scope: method not found in `std::fs::FileType`
+crates/keyferryx-core/src/service/transport.rs:187:9: error: future cannot be sent between threads safely: future created by async block is not `Send`
+error: could not compile `keyferryx-core` (lib) due to 35 previous errors

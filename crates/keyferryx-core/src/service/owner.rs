@@ -258,8 +258,8 @@ impl Broker {
             "owner",
             Some(id.clone()),
             None,
-            Some("reveal"),
-            Some(confirmation_method(method)),
+            Some("reveal".to_owned()),
+            Some(confirmation_method(method).to_owned()),
         )?;
         Ok(secret_from(item.item.secret))
     }
@@ -282,7 +282,7 @@ impl Broker {
             None,
             None,
             None,
-            Some(confirmation_method(method)),
+            Some(confirmation_method(method).to_owned()),
         )?;
         Ok(())
     }

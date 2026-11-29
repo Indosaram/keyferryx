@@ -79,6 +79,16 @@ impl From<AuditError> for BrokerError {
         }
     }
 }
+impl From<crate::identity::IdentityError> for BrokerError {
+    fn from(error: crate::identity::IdentityError) -> Self {
+        Self::Identity(error)
+    }
+}
+impl From<std::io::Error> for BrokerError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Transport(error.to_string())
+    }
+}
 impl From<StoreError> for BrokerError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
@@ -109,7 +119,7 @@ impl From<serde_json::Error> for BrokerError {
 pub struct BrokerConfig {
     home: PathBuf,
     device_id: DeviceId,
-    identity_store: Arc<dyn IdentityStore>,
+    identity_store: Arc<dyn IdentityStore + Send + Sync>,
     approval_timeout: Duration,
     presence_timeout: Duration,
     machine_id: String,
@@ -118,7 +128,11 @@ pub struct BrokerConfig {
 impl BrokerConfig {
     /// Creates the minimum configuration required to start a broker.
     #[must_use]
-    pub fn new(home: PathBuf, device_id: DeviceId, identity_store: Arc<dyn IdentityStore>) -> Self {
+    pub fn new(
+        home: PathBuf,
+        device_id: DeviceId,
+        identity_store: Arc<dyn IdentityStore + Send + Sync>,
+    ) -> Self {
         Self {
             home,
             device_id,
@@ -180,15 +194,15 @@ pub(crate) struct LeaseContext {
 /// The live broker. One instance owns `broker.lock` for its whole lifetime.
 pub struct Broker {
     writer: Mutex<Option<WriterGuard>>,
-    home: PathBuf,
-    identity: Identity,
-    config: BrokerConfig,
-    presence: Arc<dyn Presence>,
+    pub(crate) home: PathBuf,
+    pub(crate) identity: Identity,
+    pub(crate) config: BrokerConfig,
+    pub(crate) presence: Arc<dyn Presence>,
     audit: Mutex<Audit>,
     writer_epoch: u64,
-    policy: Mutex<Policy>,
-    policy_integrity: Option<PolicyIntegrityEvent>,
-    approvals: Mutex<BTreeMap<Uuid, PendingApproval>>,
+    pub(crate) policy: Mutex<Policy>,
+    pub(crate) policy_integrity: Option<PolicyIntegrityEvent>,
+    pub(crate) approvals: Mutex<BTreeMap<Uuid, PendingApproval>>,
     transport_token: String,
     inflight: AtomicUsize,
     shutdown_tx: watch::Sender<bool>,
@@ -257,7 +271,7 @@ impl Broker {
         }
         self.record(Event::BrokerStopped, "broker", None, None, None, None)?;
         {
-            let mut store = self.open_store()?;
+            let mut store = Self::open_store(&self.home, &self.identity)?;
             let leases = open_anchored(&self.home, &self.identity, &store)?;
             sync_epoch_anchor(&mut store, leases.state_epoch())?;
         }
@@ -507,7 +521,7 @@ impl Broker {
             item_id: Uuid::parse_str(&String::from(item_id.clone()))
                 .map_err(|_| BrokerError::BadRequest("invalid item id".to_owned()))?,
             item_tags: item.item.tags,
-            purpose_kind: purpose_kind(purpose),
+            purpose_kind: policy_purpose_kind(purpose),
             is_interpreter_exec: is_interpreter,
         }))
     }
@@ -533,7 +547,7 @@ impl Broker {
         Ok(())
     }
 
-    fn take_pending(&self, id: Uuid) -> Result<Option<PendingApproval>, BrokerError> {
+    pub(crate) fn take_pending(&self, id: Uuid) -> Result<Option<PendingApproval>, BrokerError> {
         self.approvals
             .lock()
             .map(|mut approvals| approvals.remove(&id))
@@ -588,6 +602,15 @@ fn purpose_kind(purpose: &Purpose) -> &'static str {
         Purpose::Http { .. } => "http",
         Purpose::BrowserFill { .. } => "browser",
         Purpose::SshAskpass { .. } => "ssh",
+    }
+}
+
+fn policy_purpose_kind(purpose: &Purpose) -> crate::policy::PolicyPurposeKind {
+    match purpose {
+        Purpose::Exec { .. } => crate::policy::PolicyPurposeKind::Exec,
+        Purpose::Http { .. } => crate::policy::PolicyPurposeKind::Http,
+        Purpose::BrowserFill { .. } => crate::policy::PolicyPurposeKind::Browser,
+        Purpose::SshAskpass { .. } => crate::policy::PolicyPurposeKind::Ssh,
     }
 }
 

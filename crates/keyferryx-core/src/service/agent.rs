@@ -433,7 +433,7 @@ async fn write_reply<W: AsyncWriteExt + Unpin>(
 
 /// Completes an approval from the owner surface.
 pub(crate) fn resolve_approval(
-    broker: &Arc<Broker>,
+    broker: &Broker,
     approval_id: Uuid,
     outcome: Result<ApprovalOutcome, BrokerError>,
 ) -> Result<(), BrokerError> {

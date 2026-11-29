@@ -426,11 +426,17 @@ mod sockets {
         let stats: Value = serde_json::from_str(&text).expect("stats json");
         assert_eq!(stats["window_seconds"], json!(86_400));
         assert!(stats["chain_verified"].as_bool().unwrap_or(false));
-        assert_eq!(stats["total_events"], json!(1));
+        assert_eq!(stats["total_events"], json!(2));
         assert_eq!(stats["approvals"], json!(0));
         assert_eq!(stats["denials"], json!(0));
         assert_eq!(stats["revocations"], json!(0));
-        assert_eq!(stats["top_principals"][0]["key"], json!("owner"));
+        assert_eq!(
+            stats["top_principals"],
+            json!([
+                { "key": "broker", "count": 1 },
+                { "key": "owner", "count": 1 }
+            ])
+        );
         assert_eq!(
             stats["top_items"][0]["key"],
             json!("33333333-3333-4333-8333-333333333333")

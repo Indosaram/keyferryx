@@ -156,8 +156,13 @@ fn stored_min_revision(store: &Store<'_>) -> Result<u64, ()> {
 }
 
 /// One past the highest revision the store knows about.
+///
+/// A damaged floor is an error, never zero: silently restarting the sequence at
+/// 1 would let an attacker who corrupts the floor and the envelope reset the
+/// counter, then replay any older signed envelope against the fresh floor.
 fn next_revision(store: &Store<'_>) -> Result<u64, PolicyError> {
-    let stored = stored_min_revision(store).unwrap_or(0);
+    let stored = stored_min_revision(store)
+        .map_err(|()| PolicyError::Envelope("stored policy revision floor is damaged".into()))?;
     let envelope = stored_revision(store).unwrap_or(0);
     stored
         .max(envelope)

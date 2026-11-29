@@ -3,8 +3,8 @@ use ed25519_dalek::VerifyingKey;
 use keyferryx_core::{
     identity::Identity,
     policy::{
-        apply_policy_toml, load_policy, load_policy_with_min_revision, PolicyDecision,
-        PolicyEngine, PolicyIntegrityEvent, PolicyPurposeKind,
+        apply_policy_toml, load_policy, load_policy_with_min_revision, PolicyDecision, PolicyEngine,
+        PolicyError, PolicyIntegrityEvent, PolicyPurposeKind,
     },
 };
 use rusqlite::Connection;
@@ -123,6 +123,27 @@ fn apply_assigns_monotonic_revisions() {
 
     assert_eq!(first, json!(1));
     assert_eq!(second, json!(2));
+    drop(store);
+    std::fs::remove_dir_all(home).expect("remove temp home");
+}
+
+/// Corrupting the floor must not let the next apply restart the sequence at 1:
+/// that would re-open replay of every older signed envelope against a fresh floor.
+#[test]
+fn damaged_floor_refuses_to_restart_the_revision_sequence() {
+    let home = temp_home("floor-restart");
+    let identity = identity();
+    let mut store = open_store(&home, &identity);
+    apply_policy_toml(&mut store, &identity, POLICY).expect("first policy applies");
+    apply_policy_toml(&mut store, &identity, DENY_ALL).expect("second policy applies");
+    write_meta(&home, "policy_min_revision", b"short");
+
+    let result = apply_policy_toml(&mut store, &identity, POLICY);
+
+    assert!(
+        matches!(result, Err(PolicyError::Envelope(_))),
+        "{result:?}"
+    );
     drop(store);
     std::fs::remove_dir_all(home).expect("remove temp home");
 }

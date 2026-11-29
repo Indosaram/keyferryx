@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use keyferryx::mcp::{serve_agent_client, McpAgentClient};
-use keyferryx_core::identity::{DeviceId, FileStore};
+use keyferryx_core::identity::{DeviceId, MemoryStore};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
@@ -71,7 +71,7 @@ impl Harness {
     async fn new() -> Self {
         let home = Arc::new(tempfile::tempdir().expect("temp home"));
         std::fs::create_dir_all(home.path()).expect("home directory");
-        let store = Arc::new(FileStore::new(home.path()).expect("file identity store"));
+        let store = Arc::new(MemoryStore::default());
         let config = BrokerConfig::new(home.path().to_owned(), DeviceId::new(), store)
             .approval_timeout(Duration::from_millis(200))
             .presence_timeout(Duration::from_millis(200))
@@ -114,7 +114,7 @@ impl Harness {
                 .owner_policy_apply(&format!(
                     r#"
 [[rule]]
-match = {{ principal = "agent:mcp:*", machine = "*", item = "{item}", purpose = "*" }}
+match = {{ principal = "*", machine = "*", item = "{item}", purpose = "*" }}
 action = "deny"
 "#
                 ))

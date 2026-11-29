@@ -182,7 +182,6 @@ impl McpAgentClient for SocketAgentClient {
 #[derive(Clone)]
 pub struct KeyferryxMcp {
     client: Arc<dyn McpAgentClient>,
-    browser_fill: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -272,14 +271,7 @@ impl KeyferryxMcp {
         T: IntoTransport<rmcp::RoleServer, E, A>,
         E: std::error::Error + Send + Sync + 'static,
     {
-        let reply = Self::request(client.as_ref(), "hello", json!({}))
-            .await
-            .map_err(|error| error.to_string())?;
-        let browser_fill = Self::advertises_browser_fill(&reply);
-        let server = Self {
-            client,
-            browser_fill,
-        };
+        let server = Self { client };
         let service = server
             .serve(transport)
             .await
@@ -452,7 +444,11 @@ impl KeyferryxMcp {
         &self,
         Parameters(request): Parameters<BrowserFillRequest>,
     ) -> CallToolResult {
-        if !self.browser_fill {
+        let hello = match Self::request(self.client.as_ref(), "hello", json!({})).await {
+            Ok(reply) => reply,
+            Err(error) => return error.result(),
+        };
+        if !Self::advertises_browser_fill(&hello) {
             return CallToolResult::error(vec![ContentBlock::text(
                 "Unsupported outside Ferryx: broker does not advertise browserFill",
             )]);
@@ -490,7 +486,7 @@ where
 /// Returns an MCP protocol error when initialization or the stdio service fails.
 pub async fn run_stdio() -> Result<(), String> {
     let client = Arc::new(SocketAgentClient::from_env());
-    let (stdin, stdout) = rmcp::transport::stdio();
+    let (stdin, stdout) = rmcp::transport::stdio_pipes();
     let service = serve_agent_client(client, (stdin, stdout)).await?;
     service.waiting().await.map_err(|error| error.to_string())?;
     Ok(())

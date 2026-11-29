@@ -121,7 +121,7 @@ pub struct BrokerConfig {
     device_id: DeviceId,
     identity_store: Arc<dyn IdentityStore + Send + Sync>,
     approval_timeout: Duration,
-    presence_timeout: Duration,
+    pub(crate) presence_timeout: Duration,
     machine_id: String,
 }
 
@@ -275,7 +275,7 @@ impl Broker {
             let leases = open_anchored(&self.home, &self.identity, &store)?;
             sync_epoch_anchor(&mut store, leases.state_epoch())?;
         }
-        let guard = self
+        let mut guard = self
             .writer
             .lock()
             .map_err(|_| BrokerError::Transport("writer lock mutex poisoned".to_owned()))?;

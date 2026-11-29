@@ -34,6 +34,7 @@ async fn run_one(
     endpoint: Box<dyn Endpoint>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let endpoint: Arc<dyn Endpoint> = Arc::from(endpoint);
     loop {
         tokio::select! {
             _ = shutdown.changed() => break,
@@ -41,6 +42,7 @@ async fn run_one(
                 match accepted {
                     Ok(stream) => {
                         let broker = Arc::clone(&broker);
+                        let endpoint = Arc::clone(&endpoint);
                         tokio::spawn(async move {
                             let _ = endpoint.serve(broker, stream).await;
                         });

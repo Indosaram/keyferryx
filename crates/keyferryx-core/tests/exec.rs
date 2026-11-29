@@ -295,10 +295,7 @@ async fn exec_lease_with_approval(
         if let Err(BrokerError::InterpreterRefused) = decision {
             return Err(error.code.clone());
         }
-        return Err(format!(
-            "unexpected error: {} / {:?}",
-            error.code, decision
-        ));
+        return Err(format!("unexpected error: {} / {:?}", error.code, decision));
     }
     decision.expect("owner decision");
     let lease_id: Uuid =

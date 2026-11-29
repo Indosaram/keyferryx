@@ -70,10 +70,6 @@ struct ExternalItem {
     #[serde(default)]
     login: Option<Login>,
     #[serde(default)]
-    secure_note: Option<Value>,
-    #[serde(rename = "secureNote", default)]
-    secure_note_camel: Option<Value>,
-    #[serde(default)]
     identity: Option<serde_json::Value>,
     #[serde(default)]
     card: Option<serde_json::Value>,
@@ -210,9 +206,10 @@ fn decrypt_payload(
     ));
     let stretched = Zeroizing::new(pbkdf2_sha256(&master, &iv, 1, 64));
     let (enc_key, mac_key) = stretched.split_at(32);
-    let expected_array = <[u8; 32]>::try_from(expected.as_slice())
-        .map_err(|_| ImportError::Decrypt("invalid MAC length".to_owned()))?;
-    let mut verifier = Hmac::<Sha256>::new_from_slice(&mac_key)
+    if expected.len() != 32 {
+        return Err(ImportError::Decrypt("invalid MAC length".to_owned()));
+    }
+    let mut verifier = Hmac::<Sha256>::new_from_slice(mac_key)
         .map_err(|error| ImportError::Decrypt(error.to_string()))?;
     verifier.update(format!("{header}|{ciphertext}").as_bytes());
     let actual = verifier.finalize().into_bytes();

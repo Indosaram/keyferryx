@@ -41,7 +41,7 @@ pub fn render_argv(
                 let value = params
                     .get(name)
                     .ok_or_else(|| LeaseError::MissingParam(name.clone()))?;
-                if value.as_bytes().len() > MAX_PARAM_BYTES {
+                if value.len() > MAX_PARAM_BYTES {
                     return Err(LeaseError::ParamTooLong);
                 }
                 if value.as_bytes().contains(&0) {

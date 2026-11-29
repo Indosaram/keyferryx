@@ -18,3 +18,5 @@ pub mod presence;
 pub mod lease;
 
 pub mod policy;
+
+pub mod service;

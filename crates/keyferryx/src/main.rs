@@ -1,6 +1,9 @@
+mod daemon;
+
 use keyferryx_core::presence::{encode_helper_result, OsPresence, Presence, PresenceError};
 use std::env;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -12,13 +15,45 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [command, rest @ ..] if command == "presence-helper" => presence_helper(rest),
+        [command, rest @ ..] if command == "daemon" => daemon_command(rest),
         _ => {
             eprintln!(
-                "usage: keyferryx --version | presence-helper --reason <text> --timeout <secs>"
+                "usage: keyferryx --version | daemon [--home <path>] | presence-helper --reason <text> --timeout <secs>"
             );
             ExitCode::from(2)
         }
     }
+}
+
+fn daemon_command(args: &[String]) -> ExitCode {
+    let home = match parse_home(args) {
+        Ok(home) => home,
+        Err(error) => {
+            eprintln!("daemon arguments: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    daemon::main(home)
+}
+
+fn parse_home(args: &[String]) -> Result<PathBuf, String> {
+    let mut args = args.iter();
+    let mut home = None;
+    while let Some(flag) = args.next() {
+        let value = args
+            .next()
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag.as_str() {
+            "--home" if home.is_none() => home = Some(PathBuf::from(value)),
+            _ => return Err(format!("unknown or duplicate option {flag}")),
+        }
+    }
+    home.or_else(|| {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|path| path.join(".local/share/keyferryx").join("home"))
+    })
+    .ok_or_else(|| "provide --home <path>".to_owned())
 }
 
 fn presence_helper(args: &[String]) -> ExitCode {

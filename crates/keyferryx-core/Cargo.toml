@@ -29,7 +29,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "time", "process", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt", "time", "process", "io-util", "macros", "net", "sync", "rt-multi-thread", "signal"] }
+nix = { version = "0.30", features = ["socket", "user"] }
+hex = "0.4"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 toml = "0.8"
@@ -49,5 +51,6 @@ windows-future = { version = "0.2", features = ["std"] }
 
 [dev-dependencies]
 base64 = "0.22"
+keyferryx-core = { path = ".", features = ["scripted-presence"] }
 serde_json = "1"
 tempfile = "3"

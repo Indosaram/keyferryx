@@ -388,9 +388,9 @@ impl Broker {
     ///
     /// # Errors
     /// Returns a store or lease-state failure.
-    pub fn lease_state_for_test<'a>(
+    pub fn lease_state_for_test(
         &self,
-        store: &'a Store<'_>,
+        store: &Store<'_>,
     ) -> Result<LeaseStateStore<'_>, BrokerError> {
         self.lease_state(store)
     }

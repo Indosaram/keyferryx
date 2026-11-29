@@ -2,7 +2,7 @@
 
 use super::shared::{allow, error_code, uri_as, Harness};
 use serde_json::json;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]

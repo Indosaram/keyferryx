@@ -174,7 +174,8 @@ pub(crate) fn error_code(error: &keyferryx_core::service::BrokerError) -> &'stat
     }
 }
 
-pub(crate) fn host(server: &MockServer) -> String {    server
+pub(crate) fn host(server: &MockServer) -> String {
+    server
         .uri()
         .strip_prefix("http://")
         .expect("http uri")

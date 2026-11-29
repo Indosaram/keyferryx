@@ -448,7 +448,7 @@ action = "allow"
     )
     .await
     .expect("request_access within bound");
-    assert_eq!(access.is_error, None, "{access:?}");
+    assert_eq!(access.is_error, Some(false), "{access:?}");
     let access_wire = serde_json::to_string(&access).expect("serialize access reply");
     let lease_id = serde_json::from_str::<Value>(&access_wire)
         .expect("parse access reply")
@@ -476,7 +476,7 @@ action = "allow"
     )
     .await
     .expect("lease_status within bound");
-    assert_eq!(status.is_error, None, "{status:?}");
+    assert_eq!(status.is_error, Some(false), "{status:?}");
     let audit = harness.audit_tail(50);
     assert!(
         audit.iter().any(|line| line.contains(principal)),

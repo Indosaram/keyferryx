@@ -57,7 +57,7 @@ impl Principal {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Anonymous => "anonymous",
-            Self::Agent { capability, .. } => capability,
+            Self::Agent { name, .. } => name,
         }
     }
 }

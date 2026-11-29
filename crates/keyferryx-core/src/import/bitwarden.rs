@@ -16,7 +16,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use super::{new_item_id, ImportError, ImportedItem};
-use crate::store::{Item, ItemId, ItemKind, SecretString};
+use crate::store::{Item, ItemKind, SecretString};
 
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 
@@ -212,7 +212,8 @@ fn decrypt_payload(
     let (enc_key, mac_key) = stretched.split_at(32);
     let expected_array = <[u8; 32]>::try_from(expected.as_slice())
         .map_err(|_| ImportError::Decrypt("invalid MAC length".to_owned()))?;
-    let mut verifier = Hmac::<Sha256>::new(mac_key.into());
+    let mut verifier = Hmac::<Sha256>::new_from_slice(&mac_key)
+        .map_err(|error| ImportError::Decrypt(error.to_string()))?;
     verifier.update(format!("{header}|{ciphertext}").as_bytes());
     let actual = verifier.finalize().into_bytes();
     if actual != expected_array {

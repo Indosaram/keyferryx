@@ -4,7 +4,8 @@
 //! build a small KDBX4 fixture for tests. Imported entries become store items
 //! with group names copied into tags; secrets are never logged.
 
-use keepass::db::{Database, DatabaseKey, Entry, Value};
+use keepass::db::{Database, Entry, Value};
+use keepass::DatabaseKey;
 
 use super::{new_item_id, ImportError, ImportedItem};
 use crate::store::{Item, ItemKind, SecretString};
@@ -32,7 +33,7 @@ pub fn parse_kdbx(data: &[u8], password: &str) -> Result<Vec<ImportedItem>, Impo
 pub fn build_kdbx_fixture(
     entries: &[(String, String, String, String)],
 ) -> Result<Vec<u8>, ImportError> {
-    use keepass::db::{fields, GroupMut};
+    use keepass::db::fields;
 
     let mut database = Database::new();
     for (title, username, password, group_name) in entries {

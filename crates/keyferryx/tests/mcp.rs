@@ -3,11 +3,11 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use keyferryx::mcp::{serve_agent_client, McpAgentClient};
-use keyferryx_core::identity::{DeviceId, MemoryStore};
+use keyferryx_core::identity::{DeviceId, IdentityError, IdentityStore, MemoryStore, Secret};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
@@ -20,6 +20,27 @@ use tokio::io::{duplex, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
 
 const CANARY: &str = "KFX-CANARY-7f3a9";
+
+/// Thread-safe wrapper around the ephemeral in-memory identity store.
+#[derive(Default)]
+struct SyncMemoryStore(Mutex<MemoryStore>);
+
+impl IdentityStore for SyncMemoryStore {
+    fn load(&self, device: DeviceId) -> Result<Option<Secret>, IdentityError> {
+        self.0.lock().expect("identity store lock").load(device)
+    }
+
+    fn store(&self, device: DeviceId, secret: &Secret) -> Result<(), IdentityError> {
+        self.0
+            .lock()
+            .expect("identity store lock")
+            .store(device, secret)
+    }
+
+    fn delete(&self, device: DeviceId) -> Result<(), IdentityError> {
+        self.0.lock().expect("identity store lock").delete(device)
+    }
+}
 const STEP: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
@@ -71,7 +92,7 @@ impl Harness {
     async fn new() -> Self {
         let home = Arc::new(tempfile::tempdir().expect("temp home"));
         std::fs::create_dir_all(home.path()).expect("home directory");
-        let store = Arc::new(MemoryStore::default());
+        let store = Arc::new(SyncMemoryStore::default());
         let config = BrokerConfig::new(home.path().to_owned(), DeviceId::new(), store)
             .approval_timeout(Duration::from_millis(200))
             .presence_timeout(Duration::from_millis(200))

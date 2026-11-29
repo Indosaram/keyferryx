@@ -63,9 +63,12 @@ async fn run_one(
                 match accepted {
                     Ok(stream) => {
                         let broker = Arc::clone(&broker);
+                        let connection = Arc::clone(&listener);
                         let serve_shutdown = serve_shutdown.clone();
                         tokio::spawn(async move {
-                            if let Err(error) = listener.serve(broker, stream, serve_shutdown).await {
+                            if let Err(error) =
+                                connection.serve(broker, stream, serve_shutdown).await
+                            {
                                 eprintln!("broker connection failed: {error}");
                             }
                         });

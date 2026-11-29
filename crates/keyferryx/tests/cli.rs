@@ -37,7 +37,10 @@ impl ClientTransport for RecordingTransport {
         _params: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
         Box::pin(async move {
-            self.calls.lock().expect("recording mutex").push((surface, method.to_owned()));
+            self.calls
+                .lock()
+                .expect("recording mutex")
+                .push((surface, method.to_owned()));
             Ok(json!({ "ok": true }))
         })
     }
@@ -111,8 +114,14 @@ async fn client_calls_only_the_selected_surface() {
     // Given
     let transport = RecordingTransport::default();
     // When
-    transport.call(Surface::Owner, "item.add", json!({})).await.expect("owner call");
-    transport.call(Surface::Agent, "hello", json!({})).await.expect("agent call");
+    transport
+        .call(Surface::Owner, "item.add", json!({}))
+        .await
+        .expect("owner call");
+    transport
+        .call(Surface::Agent, "hello", json!({}))
+        .await
+        .expect("agent call");
     // Then
     assert_eq!(
         transport.calls(),
@@ -184,20 +193,29 @@ mod sockets {
                 .approval_timeout(std::time::Duration::from_millis(500))
                 .presence_timeout(std::time::Duration::from_millis(500))
                 .machine_id("cli-test-machine".to_owned());
-            let broker = Broker::start(
-                config,
-                Arc::new(ScriptedPresence::new(outcomes)),
-            )
-            .expect("broker start");
+            let broker = Broker::start(config, Arc::new(ScriptedPresence::new(outcomes)))
+                .expect("broker start");
             let (shutdown, receiver) = watch::channel(false);
             let mut tasks = tokio::task::JoinSet::new();
             for (agent, surface) in [(true, Surface::Agent), (false, Surface::Owner)] {
                 let path = socket_path(&home, surface);
                 let _ = std::fs::remove_file(&path);
                 let listener = tokio::net::UnixListener::bind(&path).expect("bind test socket");
-                spawn_surface(&mut tasks, Arc::clone(&broker), agent, listener, receiver.clone());
+                spawn_surface(
+                    &mut tasks,
+                    Arc::clone(&broker),
+                    agent,
+                    listener,
+                    receiver.clone(),
+                );
             }
-            Self { _temp: temp, home, broker, tasks, shutdown }
+            Self {
+                _temp: temp,
+                home,
+                broker,
+                tasks,
+                shutdown,
+            }
         }
 
         fn command(&self) -> Command {
@@ -257,7 +275,9 @@ mod sockets {
     }
 
     fn accepting() -> Vec<Result<PresenceMethod, PresenceError>> {
-        std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(16).collect()
+        std::iter::repeat_with(|| Ok(PresenceMethod::Scripted))
+            .take(16)
+            .collect()
     }
 
     fn accept_then_deny() -> Vec<Result<PresenceMethod, PresenceError>> {
@@ -268,15 +288,18 @@ mod sockets {
 
     fn add_item(harness: &Harness, id: &str, secret: &str) {
         let id = ItemId::try_from(id.to_owned()).expect("valid item id");
-        harness.broker.owner_item_add(&ItemInput {
-            id: Some(id),
-            kind: ItemKind::ApiKey,
-            title: "canary".to_owned(),
-            username: None,
-            secret: secret.to_owned(),
-            origin: None,
-            tags: Vec::new(),
-        }).expect("add seed item");
+        harness
+            .broker
+            .owner_item_add(&ItemInput {
+                id: Some(id),
+                kind: ItemKind::ApiKey,
+                title: "canary".to_owned(),
+                username: None,
+                secret: secret.to_owned(),
+                origin: None,
+                tags: Vec::new(),
+            })
+            .expect("add seed item");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -284,13 +307,15 @@ mod sockets {
         // Given
         let harness = Harness::new(accepting());
         // When
-        harness.command()
+        harness
+            .command()
             .args(["add", "api_key", "--title", "t", "--stdin"])
             .write_stdin(format!("{CANARY}\n"))
             .timeout(STEP)
             .assert()
             .success();
-        let output = harness.command()
+        let output = harness
+            .command()
             .args(["list", "--json"])
             .timeout(STEP)
             .assert()
@@ -311,7 +336,8 @@ mod sockets {
         let harness = Harness::new(accept_then_deny());
         add_item(&harness, "11111111-1111-4111-8111-111111111111", CANARY);
         // When
-        let output = harness.command()
+        let output = harness
+            .command()
             .args(["reveal", "11111111-1111-4111-8111-111111111111"])
             .timeout(STEP)
             .assert()
@@ -332,7 +358,8 @@ mod sockets {
         let harness = Harness::new(accepting());
         add_item(&harness, "22222222-2222-4222-8222-222222222222", CANARY);
         // When
-        let output = harness.command()
+        let output = harness
+            .command()
             .args(["reveal", "22222222-2222-4222-8222-222222222222"])
             .timeout(STEP)
             .assert()
@@ -351,7 +378,8 @@ mod sockets {
         // Given
         let harness = Harness::new(accepting());
         // When
-        let verify = harness.command()
+        let verify = harness
+            .command()
             .args(["audit", "verify", "--json"])
             .timeout(STEP)
             .assert()
@@ -359,7 +387,8 @@ mod sockets {
             .get_output()
             .stdout
             .clone();
-        let whoami = harness.command()
+        let whoami = harness
+            .command()
             .args(["whoami", "--json"])
             .timeout(STEP)
             .assert()

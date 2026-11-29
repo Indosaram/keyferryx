@@ -12,8 +12,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [command, rest @ ..] if command == "presence-helper" => {
-            let helper_args: Vec<&std::ffi::OsStr> =
-                rest.iter().map(OsString::as_os_str).collect();
+            let helper_args: Vec<&std::ffi::OsStr> = rest.iter().map(OsString::as_os_str).collect();
             return keyferryx::presence_helper::run(&helper_args);
         }
         _ => {}

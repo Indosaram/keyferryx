@@ -21,9 +21,9 @@ pub struct NativeDaemon;
 
 impl DaemonRuntime for NativeDaemon {
     fn run(&self, home: Option<PathBuf>) -> Result<(), Error> {
-        let home = home.or_else(|| super::home().ok()).ok_or_else(|| {
-            Error::Usage("provide --home or KEYFERRYX_HOME for daemon".into())
-        })?;
+        let home = home
+            .or_else(|| super::home().ok())
+            .ok_or_else(|| Error::Usage("provide --home or KEYFERRYX_HOME for daemon".into()))?;
         match crate::daemon::main(home) {
             ExitCode::SUCCESS => Ok(()),
             _ => Err(Error::Broker("daemon exited unsuccessfully".into())),

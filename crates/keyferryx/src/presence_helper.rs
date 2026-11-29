@@ -45,9 +45,10 @@ fn helper_arguments<'a>(args: &'a [&'a OsStr]) -> Result<(&'a str, Duration), Pr
             .ok_or_else(|| PresenceError::Failed("missing option value".into()))?;
         match flag.to_str() {
             Some("--reason") if reason.is_none() => {
-                reason = Some(value.to_str().ok_or_else(|| {
-                    PresenceError::Failed("reason must be valid UTF-8".into())
-                })?);
+                reason =
+                    Some(value.to_str().ok_or_else(|| {
+                        PresenceError::Failed("reason must be valid UTF-8".into())
+                    })?);
             }
             Some("--timeout") if timeout.is_none() => {
                 let seconds = value

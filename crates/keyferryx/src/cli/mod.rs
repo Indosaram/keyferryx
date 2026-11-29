@@ -181,7 +181,11 @@ pub fn home() -> Result<PathBuf, Error> {
         return Ok(PathBuf::from(value));
     }
     env::var_os("HOME")
-        .map(|value| PathBuf::from(value).join(".local/share/keyferryx").join("home"))
+        .map(|value| {
+            PathBuf::from(value)
+                .join(".local/share/keyferryx")
+                .join("home")
+        })
         .ok_or_else(|| Error::Usage("provide --home or KEYFERRYX_HOME".into()))
 }
 
@@ -240,7 +244,9 @@ async fn dispatch(
                 params["capability"] = json!(token);
             }
             let reply = transport.call(Surface::Agent, "hello", params).await?;
-            Ok(json!({ "principal": reply.get("principal").cloned().unwrap_or(json!("anonymous")) }))
+            Ok(
+                json!({ "principal": reply.get("principal").cloned().unwrap_or(json!("anonymous")) }),
+            )
         }
         Command::Request(args) => {
             let purpose = parse_purpose(&args.purpose)?;
@@ -252,7 +258,9 @@ async fn dispatch(
             if let Some(token) = capability() {
                 params["capability"] = json!(token);
             }
-            transport.call(Surface::Agent, "request_lease", params).await
+            transport
+                .call(Surface::Agent, "request_lease", params)
+                .await
         }
         Command::Exec(args) => {
             let mut params = json!({
@@ -297,12 +305,16 @@ async fn dispatch(
         }
         Command::Register(args) => {
             transport
-                .call(Surface::Agent, "agent.register", json!({ "name": args.name }))
+                .call(
+                    Surface::Agent,
+                    "agent.register",
+                    json!({ "name": args.name }),
+                )
                 .await
         }
-        Command::Daemon(_) | Command::PresenceHelper(_) | Command::Mcp => {
-            Err(Error::Usage("runtime command reached client dispatch".into()))
-        }
+        Command::Daemon(_) | Command::PresenceHelper(_) | Command::Mcp => Err(Error::Usage(
+            "runtime command reached client dispatch".into(),
+        )),
     }
 }
 
@@ -313,7 +325,9 @@ async fn list(transport: &dyn ClientTransport, surface: Surface) -> Result<Value
     match transport.call(surface, "owner_items_list", json!({})).await {
         Ok(value) => Ok(value),
         Err(error) if is_missing_owner_method(&error) => {
-            let items = transport.call(Surface::Agent, "list_items", json!({})).await?;
+            let items = transport
+                .call(Surface::Agent, "list_items", json!({}))
+                .await?;
             Ok(json!({ "items": items }))
         }
         Err(error) => Err(error),
@@ -323,8 +337,7 @@ async fn list(transport: &dyn ClientTransport, surface: Surface) -> Result<Value
 fn is_missing_owner_method(error: &Error) -> bool {
     match error {
         Error::Broker(message) | Error::Usage(message) => {
-            message.contains("method is not available")
-                || message.contains("METHOD_NOT_AVAILABLE")
+            message.contains("method is not available") || message.contains("METHOD_NOT_AVAILABLE")
         }
         _ => false,
     }
@@ -365,9 +378,7 @@ fn normalize_args(args: &[OsString]) -> Vec<OsString> {
 }
 
 fn parse_purpose(text: &str) -> Result<Value, Error> {
-    let (kind, value) = text
-        .split_once(':')
-        .unwrap_or((text, ""));
+    let (kind, value) = text.split_once(':').unwrap_or((text, ""));
     let purpose = match kind {
         "browser" => json!({ "kind": "browser_fill", "origin": value }),
         "ssh" => json!({ "kind": "ssh_askpass", "host": value }),

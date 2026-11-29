@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use tokio::time::{sleep, Duration};
 
 use super::{
-    read_secret, ApprovalsArgs, ApproveArgs, AuditCommand, BitwardenArgs,
-    ClientTransport, EditArgs, Error, ImportCommand, KdbxArgs, PolicyCommand, RevokeArgs, Surface,
+    read_secret, ApprovalsArgs, ApproveArgs, AuditCommand, BitwardenArgs, ClientTransport,
+    EditArgs, Error, ImportCommand, KdbxArgs, PolicyCommand, RevokeArgs, Surface,
 };
 
 /// Checks broker readiness and prints the device id.
@@ -89,10 +89,7 @@ pub async fn approvals(
 }
 
 /// Approves one pending request; presence is checked inside the broker.
-pub async fn approve(
-    transport: &dyn ClientTransport,
-    args: &ApproveArgs,
-) -> Result<Value, Error> {
+pub async fn approve(transport: &dyn ClientTransport, args: &ApproveArgs) -> Result<Value, Error> {
     transport
         .call(
             Surface::Owner,
@@ -124,7 +121,11 @@ pub async fn policy(
     command: &PolicyCommand,
 ) -> Result<Value, Error> {
     match command {
-        PolicyCommand::Show => transport.call(Surface::Owner, "policy.show", json!({})).await,
+        PolicyCommand::Show => {
+            transport
+                .call(Surface::Owner, "policy.show", json!({}))
+                .await
+        }
         PolicyCommand::Apply(args) => {
             let text = fs::read_to_string(&args.file)
                 .map_err(|error| Error::Input(format!("policy file: {error}")))?;
@@ -132,17 +133,19 @@ pub async fn policy(
                 .call(Surface::Owner, "policy.apply", json!({ "toml": text }))
                 .await
         }
-        PolicyCommand::Check(args) => transport
-            .call(
-                Surface::Owner,
-                "policy.check",
-                json!({
-                    "principal": args.principal,
-                    "item": args.item,
-                    "purpose": args.purpose,
-                }),
-            )
-            .await,
+        PolicyCommand::Check(args) => {
+            transport
+                .call(
+                    Surface::Owner,
+                    "policy.check",
+                    json!({
+                        "principal": args.principal,
+                        "item": args.item,
+                        "purpose": args.purpose,
+                    }),
+                )
+                .await
+        }
     }
 }
 
@@ -171,13 +174,19 @@ pub async fn audit(
                 .call(Surface::Owner, "audit.tail", json!({ "n": args.n }))
                 .await
         }
-        AuditCommand::Verify => transport
-            .call(Surface::Owner, "audit.verify", json!({}))
-            .await,
+        AuditCommand::Verify => {
+            transport
+                .call(Surface::Owner, "audit.verify", json!({}))
+                .await
+        }
         AuditCommand::Stats(args) => {
             parse_duration(&args.since)?;
             transport
-                .call(Surface::Owner, "audit.stats", json!({ "since": args.since }))
+                .call(
+                    Surface::Owner,
+                    "audit.stats",
+                    json!({ "since": args.since }),
+                )
                 .await
         }
     }
@@ -205,8 +214,7 @@ async fn import_kdbx(transport: &dyn ClientTransport, args: &KdbxArgs) -> Result
     } else {
         None
     };
-    let data = fs::read(&args.file)
-        .map_err(|error| Error::Input(format!("kdbx file: {error}")))?;
+    let data = fs::read(&args.file).map_err(|error| Error::Input(format!("kdbx file: {error}")))?;
     transport
         .call(
             Surface::Owner,
@@ -228,8 +236,8 @@ async fn import_bitwarden(
     if args.stdin {
         let _ = read_secret(true)?;
     }
-    let data = fs::read(&args.file)
-        .map_err(|error| Error::Input(format!("bitwarden file: {error}")))?;
+    let data =
+        fs::read(&args.file).map_err(|error| Error::Input(format!("bitwarden file: {error}")))?;
     transport
         .call(
             Surface::Owner,

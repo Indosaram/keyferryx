@@ -6,8 +6,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use keyferryx_core::{
     identity::{load_for_broker, DeviceId, Identity, MemoryStore},
     lease::{
-        hash_executable, is_interpreter, render_argv, revoke_all, revoke_item, revoke_lease,
-        issue, revoke_principal, verify, ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError,
+        hash_executable, is_interpreter, issue, render_argv, revoke_all, revoke_item, revoke_lease,
+        revoke_principal, verify, ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError,
         LeaseInput, LeasePurpose, LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
     },
 };

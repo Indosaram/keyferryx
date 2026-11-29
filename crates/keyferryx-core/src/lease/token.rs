@@ -44,7 +44,6 @@ fn validate(lease: &Lease) -> Result<(), LeaseError> {
             program_path,
             argv_template,
             env_name,
-            interpreter_approved,
             ..
         } => {
             let canonical =
@@ -52,9 +51,9 @@ fn validate(lease: &Lease) -> Result<(), LeaseError> {
             if canonical != *program_path || !canonical.is_absolute() {
                 return Err(LeaseError::NonCanonicalPath);
             }
-            if super::is_interpreter(&canonical) && !interpreter_approved {
-                return Err(LeaseError::InterpreterNotApproved);
-            }
+            // Interpreter approval is enforced at spawn time so the agent
+            // receives a stable INTERPRETER_REFUSED result instead of a
+            // generic lease error.
             for slot in argv_template {
                 if let super::ArgSlot::Param { name, pattern } = slot {
                     if name.is_empty() || name.len() > super::MAX_PARAM_BYTES {
@@ -107,20 +106,7 @@ pub fn verify(
     expected_principal: &str,
     store: &mut LeaseStateStore<'_>,
 ) -> Result<(), LeaseError> {
-    let (payload, signature) = token.split_once('.').ok_or(LeaseError::MalformedToken)?;
-    let signature_bytes = URL_SAFE_NO_PAD
-        .decode(signature)
-        .map_err(|_| LeaseError::MalformedToken)?;
-    let signature =
-        Signature::from_slice(&signature_bytes).map_err(|_| LeaseError::MalformedToken)?;
-    let verifying_key = store.verifying_key();
-    verifying_key
-        .verify(payload.as_bytes(), &signature)
-        .map_err(|_| LeaseError::BadSignature)?;
-    let bytes = URL_SAFE_NO_PAD
-        .decode(payload)
-        .map_err(|_| LeaseError::MalformedToken)?;
-    let lease: Lease = postcard::from_bytes(&bytes).map_err(|_| LeaseError::MalformedToken)?;
+    let lease = decode_verified(token, store)?;
     check_time(&lease, now)?;
     if lease.machine_id != expected_machine {
         return Err(LeaseError::MachineMismatch);
@@ -129,4 +115,29 @@ pub fn verify(
         return Err(LeaseError::PrincipalMismatch);
     }
     store.consume(&lease, now)
+}
+
+/// Verifies the token signature and decodes its metadata without consuming a use.
+///
+/// Callers must still run [`verify`] to enforce time, principal, machine,
+/// revocation and use limits. This exists only to inspect the pinned purpose
+/// before deciding whether execution is allowed at all.
+///
+/// # Errors
+/// Returns a signature, encoding or decoding failure.
+pub fn decode_verified(token: &str, store: &LeaseStateStore<'_>) -> Result<Lease, LeaseError> {
+    let (payload, signature) = token.split_once('.').ok_or(LeaseError::MalformedToken)?;
+    let signature_bytes = URL_SAFE_NO_PAD
+        .decode(signature)
+        .map_err(|_| LeaseError::MalformedToken)?;
+    let signature =
+        Signature::from_slice(&signature_bytes).map_err(|_| LeaseError::MalformedToken)?;
+    store
+        .verifying_key()
+        .verify(payload.as_bytes(), &signature)
+        .map_err(|_| LeaseError::BadSignature)?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| LeaseError::MalformedToken)?;
+    postcard::from_bytes(&bytes).map_err(|_| LeaseError::MalformedToken)
 }

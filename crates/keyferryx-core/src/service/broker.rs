@@ -71,6 +71,8 @@ pub enum BrokerError {
     Transport(String),
     #[error("internal serialization failure")]
     Json(serde_json::Error),
+    #[error("{0}")]
+    Exec(super::exec::ExecError),
 }
 
 impl From<AuditError> for BrokerError {
@@ -164,6 +166,12 @@ impl BrokerConfig {
     pub fn machine_id(mut self, machine_id: String) -> Self {
         self.machine_id = machine_id;
         self
+    }
+
+    /// Machine id bound into leases verified by this broker.
+    #[must_use]
+    pub(crate) fn machine_id_ref(&self) -> &str {
+        &self.machine_id
     }
 }
 
@@ -704,16 +712,18 @@ pub fn parse_purpose(
         WirePurpose::Exec {
             program_path,
             interpreter,
+            argv_template,
+            env_name,
         } => {
             let path = PathBuf::from(program_path);
-            let program_sha256 = crate::lease::hash_executable(&path)?;
-            Purpose::Exec {
-                program_path: path,
-                program_sha256,
-                argv_template: Vec::new(),
-                env_name: "KEYFERRYX_SECRET".to_owned(),
+            let canonical = std::fs::canonicalize(&path)
+                .map_err(|_| crate::lease::LeaseError::NonCanonicalPath)?;
+            crate::lease::LeasePurpose::exec(crate::lease::ExecLeaseInput {
+                program_path: canonical,
+                argv_template: argv_template.clone(),
+                env_name: env_name.clone(),
                 interpreter_approved: *interpreter,
-            }
+            })?
         }
         WirePurpose::Http {
             host_allow,

@@ -1,5 +1,7 @@
 //! Agent surface dispatch. Every owner-only method is rejected here.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -29,6 +31,7 @@ pub enum AgentMethod {
     ListItems,
     Register,
     RequestLease,
+    Exec,
     LeaseStatus,
     RevokeOwn,
     NotImplemented,
@@ -47,9 +50,9 @@ impl AgentMethod {
             "list_items" => Self::ListItems,
             "agent.register" => Self::Register,
             "request_lease" => Self::RequestLease,
+            "exec" => Self::Exec,
             "lease_status" => Self::LeaseStatus,
             "revoke_own" => Self::RevokeOwn,
-            "exec" => Self::NotImplemented,
             "http_request" => Self::NotImplemented,
             "browser_fill" => Self::Unsupported,
             _ if is_forbidden_agent_method(method) => Self::Forbidden,
@@ -74,6 +77,7 @@ pub async fn dispatch(
         AgentMethod::ListItems => list_items(broker).await,
         AgentMethod::Register => register(broker, &request.params).await,
         AgentMethod::RequestLease => request_lease(broker, principal, &request.params).await,
+        AgentMethod::Exec => exec(broker, principal, &request.params).await,
         AgentMethod::LeaseStatus => lease_status(broker, principal, &request.params).await,
         AgentMethod::RevokeOwn => revoke_own(broker, principal, &request.params).await,
         AgentMethod::NotImplemented => Err(BrokerError::NotImplemented),
@@ -112,7 +116,7 @@ async fn hello(
     };
     Ok(json!({
         "principal": principal.as_str(),
-        "capabilities": ["status", "list_items", "agent.register", "request_lease", "lease_status", "revoke_own"],
+        "capabilities": ["status", "list_items", "agent.register", "request_lease", "exec", "lease_status", "revoke_own"],
         "version": "v1"
     }))
 }
@@ -160,6 +164,7 @@ async fn register(broker: &Arc<Broker>, params: &Value) -> Result<Value, BrokerE
         item_id: None,
         requested_ttl: 0,
         requested_uses: 0,
+        exec_details: None,
     };
     match broker.await_approval(info, None).await? {
         ApprovalOutcome::Register {
@@ -225,6 +230,7 @@ async fn request_lease(
         item_id: Some(context.item_id.clone()),
         requested_ttl: ttl.as_secs(),
         requested_uses: max_uses,
+        exec_details: exec_approval_details(&purpose),
     };
     let outcome = match decision {
         PolicyDecision::Allow { .. } => broker
@@ -240,6 +246,34 @@ async fn request_lease(
             Err(BrokerError::Transport("wrong approval outcome".into()))
         }
     }
+}
+
+async fn exec(
+    broker: &Arc<Broker>,
+    principal: &Principal,
+    params: &Value,
+) -> Result<Value, BrokerError> {
+    let token = params
+        .get("lease_token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BrokerError::Exec(super::exec::ExecError::MissingLease))?;
+    let argv: HashMap<String, String> =
+        serde_json::from_value(params.get("params").cloned().unwrap_or_else(|| json!({})))?;
+    let cwd = match params.get("cwd") {
+        Some(Value::String(path)) => Some(PathBuf::from(path)),
+        Some(_) => return Err(BrokerError::Exec(super::exec::ExecError::InvalidCwd)),
+        None => None,
+    };
+    let request = super::exec::ExecRequest {
+        principal: principal.as_str(),
+        token,
+        params: &argv,
+        cwd: cwd.as_deref(),
+    };
+    let result = super::exec::execute(broker, &request)
+        .await
+        .map_err(BrokerError::Exec)?;
+    Ok(serde_json::to_value(result)?)
 }
 
 async fn lease_status(
@@ -301,6 +335,23 @@ async fn revoke_own(
     crate::lease::sync_epoch_anchor(&mut store, epoch)?;
     broker.record(Event::Revoked, principal.as_str(), None, None, None, None)?;
     Ok(json!({ "revoked": revoked }))
+}
+
+fn exec_approval_details(purpose: &Purpose) -> Option<super::protocol::ExecApprovalDetails> {
+    match purpose {
+        Purpose::Exec {
+            program_path,
+            program_sha256,
+            argv_template,
+            ..
+        } => Some(super::protocol::ExecApprovalDetails {
+            program_path: program_path.to_string_lossy().into_owned(),
+            program_sha256: hex::encode(program_sha256),
+            argv_template: argv_template.clone(),
+            interpreter_warning: crate::lease::is_interpreter(program_path),
+        }),
+        Purpose::Http { .. } | Purpose::BrowserFill { .. } | Purpose::SshAskpass { .. } => None,
+    }
 }
 
 fn purpose_kind_name(purpose: &Purpose) -> &'static str {

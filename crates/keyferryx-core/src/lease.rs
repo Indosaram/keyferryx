@@ -18,7 +18,7 @@ pub use state::{
     anchored_min_epoch, open_anchored, revoke_all, revoke_item, revoke_lease, revoke_principal,
     sync_epoch_anchor, LeaseStateStore, LeaseStoreError, EPOCH_META_KEY,
 };
-pub use token::{issue, verify};
+pub use token::{decode_verified, issue, verify};
 
 /// Default lease lifetime in seconds.
 pub const DEFAULT_TTL: i64 = 3600;
@@ -205,9 +205,8 @@ impl LeasePurpose {
         {
             return Err(LeaseError::NonCanonicalPath);
         }
-        if is_interpreter(&canonical) && !input.interpreter_approved {
-            return Err(LeaseError::InterpreterNotApproved);
-        }
+        // An unapproved interpreter lease may be issued with a warning; the
+        // exec path refuses to spawn it (INTERPRETER_REFUSED).
         for slot in &input.argv_template {
             if let ArgSlot::Param { name, pattern } = slot {
                 if name.is_empty() || name.len() > MAX_PARAM_BYTES {

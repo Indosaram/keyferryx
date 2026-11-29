@@ -114,6 +114,19 @@ pub struct ApprovalInfo {
     pub item_id: Option<ItemId>,
     pub requested_ttl: u64,
     pub requested_uses: u32,
+    /// Pinned program metadata shown to the owner before approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_details: Option<ExecApprovalDetails>,
+}
+
+/// Metadata the owner reviews before approving an exec lease.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecApprovalDetails {
+    pub program_path: String,
+    pub program_sha256: String,
+    pub argv_template: Vec<crate::lease::ArgSlot>,
+    pub interpreter_warning: bool,
 }
 
 /// Why the owner is being asked.
@@ -130,6 +143,10 @@ pub enum ApprovalKind {
     },
 }
 
+fn default_env_name() -> String {
+    "KEYFERRYX_SECRET".to_owned()
+}
+
 /// Purpose projection sent to the owner. Never includes secret data.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -137,6 +154,10 @@ pub enum WirePurpose {
     Exec {
         program_path: String,
         interpreter: bool,
+        #[serde(default)]
+        argv_template: Vec<crate::lease::ArgSlot>,
+        #[serde(default = "default_env_name")]
+        env_name: String,
     },
     Http {
         host_allow: Vec<String>,
@@ -157,11 +178,15 @@ impl WirePurpose {
         match purpose {
             Purpose::Exec {
                 program_path,
+                argv_template,
+                env_name,
                 interpreter_approved,
                 ..
             } => Self::Exec {
                 program_path: program_path.to_string_lossy().into_owned(),
                 interpreter: *interpreter_approved,
+                argv_template: argv_template.clone(),
+                env_name: env_name.clone(),
             },
             Purpose::Http {
                 host_allow,

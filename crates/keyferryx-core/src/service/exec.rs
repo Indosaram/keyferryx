@@ -1,0 +1,291 @@
+//! Broker-spawned exec bound to a pinned program, hash and argv template.
+//!
+//! The program is the trust boundary: the agent never chooses an interpreter,
+//! shell, or environment. Output redaction is defense in depth only.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+use zeroize::Zeroizing;
+
+use crate::audit::Event;
+use crate::lease::{
+    decode_verified, hash_executable, is_interpreter, render_argv, verify as verify_lease, Purpose,
+};
+
+use super::broker::{now_secs, secret_from, Broker};
+use super::redact::redact;
+
+/// Maximum bytes captured from each output stream.
+pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+/// Default wall-clock limit for one child process.
+pub const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Failures that refuse execution before any child is spawned.
+#[derive(Debug, thiserror::Error)]
+pub enum ExecError {
+    #[error("lease_token is required")]
+    MissingLease,
+    #[error("lease is not an exec lease")]
+    WrongPurpose,
+    #[error("pinned program changed on disk")]
+    ProgramChanged,
+    #[error("interpreter execution was not approved for this lease")]
+    InterpreterRefused,
+    #[error("argv parameters are invalid: {0}")]
+    InvalidArgs(String),
+    #[error("cwd must be an existing directory")]
+    InvalidCwd,
+    #[error("lease verification failed: {0}")]
+    Lease(crate::lease::LeaseError),
+    #[error("lease state failure: {0}")]
+    LeaseState(crate::lease::LeaseStoreError),
+    #[error("vault failure")]
+    Store(crate::store::StoreError),
+    #[error("broker failure: {0}")]
+    Broker(String),
+    #[error("audit failure: {0}")]
+    Audit(String),
+    #[error("failed to spawn the pinned program")]
+    Spawn(std::io::Error),
+    #[error("the pinned program timed out")]
+    Timeout,
+}
+
+impl ExecError {
+    /// Stable machine-readable code sent on the wire.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::MissingLease => "MISSING_LEASE",
+            Self::WrongPurpose => "WRONG_PURPOSE",
+            Self::ProgramChanged => "PROGRAM_CHANGED",
+            Self::InterpreterRefused => "INTERPRETER_REFUSED",
+            Self::InvalidArgs(_) => "INVALID_ARGS",
+            Self::InvalidCwd => "INVALID_CWD",
+            Self::Lease(_) => "LEASE_FAILED",
+            Self::LeaseState(_) => "LEASE_STATE_FAILED",
+            Self::Store(_) => "STORE_FAILED",
+            Self::Broker(_) => "BROKER_FAILED",
+            Self::Audit(_) => "AUDIT_FAILED",
+            Self::Spawn(_) => "SPAWN_FAILED",
+            Self::Timeout => "EXEC_TIMEOUT",
+        }
+    }
+}
+
+impl From<crate::lease::LeaseError> for ExecError {
+    fn from(error: crate::lease::LeaseError) -> Self {
+        Self::Lease(error)
+    }
+}
+impl From<crate::lease::LeaseStoreError> for ExecError {
+    fn from(error: crate::lease::LeaseStoreError) -> Self {
+        Self::LeaseState(error)
+    }
+}
+impl From<crate::store::StoreError> for ExecError {
+    fn from(error: crate::store::StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+impl From<std::io::Error> for ExecError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Spawn(error)
+    }
+}
+
+/// Result returned to the agent. Never contains the raw secret.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecResult {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// One agent exec request after JSON parsing.
+pub struct ExecRequest<'a> {
+    pub principal: &'a str,
+    pub token: &'a str,
+    pub params: &'a HashMap<String, String>,
+    pub cwd: Option<&'a Path>,
+}
+
+/// Executes one lease-pinned program with a cleared, minimal environment.
+///
+/// # Errors
+/// Refuses with a stable code when the lease, pinned bytes, interpreter flag,
+/// argv template or cwd fail validation.
+pub async fn execute(
+    broker: &Arc<Broker>,
+    request: &ExecRequest<'_>,
+) -> Result<ExecResult, ExecError> {
+    let outcome = run(broker, request).await;
+    let event = if outcome.is_ok() {
+        Event::LeaseUsed
+    } else {
+        Event::LeaseDenied
+    };
+    broker
+        .record(
+            event,
+            request.principal,
+            None,
+            None,
+            Some("exec".into()),
+            None,
+        )
+        .map_err(|error| ExecError::Audit(error.to_string()))?;
+    outcome
+}
+
+async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResult, ExecError> {
+    let principal = request.principal;
+    let token = request.token;
+    let params = request.params;
+    let cwd = request.cwd;
+    let store = broker
+        .store()
+        .map_err(|error| ExecError::Broker(error.to_string()))?;
+    let mut leases = broker
+        .lease_state(&store)
+        .map_err(|error| ExecError::Broker(error.to_string()))?;
+    let pending = decode_verified(token, &leases)?;
+    let (program_path, program_sha256, argv_template, env_name, interpreter_approved) =
+        match &pending.purpose {
+            Purpose::Exec {
+                program_path,
+                program_sha256,
+                argv_template,
+                env_name,
+                interpreter_approved,
+            } => (
+                program_path.clone(),
+                *program_sha256,
+                argv_template.clone(),
+                env_name.clone(),
+                *interpreter_approved,
+            ),
+            Purpose::Http { .. } | Purpose::BrowserFill { .. } | Purpose::SshAskpass { .. } => {
+                return Err(ExecError::WrongPurpose)
+            }
+        };
+    let canonical = std::fs::canonicalize(&program_path).map_err(|_| ExecError::ProgramChanged)?;
+    if canonical != program_path || hash_executable(&canonical)? != program_sha256 {
+        return Err(ExecError::ProgramChanged);
+    }
+    if is_interpreter(&canonical) && !interpreter_approved {
+        return Err(ExecError::InterpreterRefused);
+    }
+    let rendered = render_argv(&argv_template, params).map_err(|error| match error {
+        crate::lease::LeaseError::PatternMismatch(name) => {
+            ExecError::InvalidArgs(format!("{name} failed its pattern"))
+        }
+        other => ExecError::InvalidArgs(other.to_string()),
+    })?;
+    if let Some(cwd) = cwd {
+        if !cwd.is_dir() {
+            return Err(ExecError::InvalidCwd);
+        }
+    }
+    // Verify last: a refused exec must not consume a lease use.
+    verify_lease(
+        token,
+        now_secs(),
+        broker.config.machine_id_ref(),
+        principal,
+        &mut leases,
+    )?;
+    let item_id = crate::store::ItemId::try_from(pending.item_id.to_string())
+        .map_err(|_| ExecError::InvalidArgs("invalid item id".to_owned()))?;
+    let item = store.get(&item_id)?;
+    let secret = secret_from(item.item.secret);
+    let title = item.item.title.clone();
+    drop(leases);
+    drop(store);
+
+    let mut command = Command::new(&canonical);
+    command
+        .args(&rendered)
+        .env_clear()
+        .envs(minimal_env(&env_name, &secret))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn().map_err(ExecError::Spawn)?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ExecError::Spawn(std::io::Error::other("stdout pipe unavailable")))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| ExecError::Spawn(std::io::Error::other("stderr pipe unavailable")))?;
+    let stdout_task = tokio::spawn(async move { read_bounded(&mut stdout).await });
+    let stderr_task = tokio::spawn(async move { read_bounded(&mut stderr).await });
+    let status = match tokio::time::timeout(DEFAULT_EXEC_TIMEOUT, child.wait()).await {
+        Ok(result) => result.map_err(ExecError::Spawn)?,
+        Err(_) => {
+            child.kill().await.map_err(ExecError::Spawn)?;
+            if stdout_task.await.is_err() || stderr_task.await.is_err() {
+                return Err(ExecError::Spawn(std::io::Error::other(
+                    "output reader panicked",
+                )));
+            }
+            return Err(ExecError::Timeout);
+        }
+    };
+    let stdout = stdout_task
+        .await
+        .map_err(|error| ExecError::Spawn(std::io::Error::other(error.to_string())))??;
+    let stderr = stderr_task
+        .await
+        .map_err(|error| ExecError::Spawn(std::io::Error::other(error.to_string())))??;
+    Ok(ExecResult {
+        exit_code: status.code().unwrap_or(-1),
+        stdout: redact(&stdout, secret.as_bytes(), &title),
+        stderr: redact(&stderr, secret.as_bytes(), &title),
+    })
+}
+
+async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut buf = vec![0_u8; MAX_OUTPUT_BYTES.saturating_add(1)];
+    let mut used = 0;
+    while used < MAX_OUTPUT_BYTES.saturating_add(1) {
+        let read = reader.read(&mut buf[used..]).await?;
+        if read == 0 {
+            break;
+        }
+        used = used.saturating_add(read);
+    }
+    buf.truncate(used.min(MAX_OUTPUT_BYTES));
+    Ok(buf)
+}
+
+fn minimal_env(env_name: &str, secret: &Zeroizing<String>) -> Vec<(String, String)> {
+    let mut env = Vec::with_capacity(6);
+    for name in ["PATH", "HOME", "LANG", "TERM"] {
+        if let Ok(value) = std::env::var(name) {
+            env.push((name.to_owned(), value));
+        }
+    }
+    #[cfg(windows)]
+    for name in ["SystemRoot", "USERPROFILE"] {
+        if let Ok(value) = std::env::var(name) {
+            env.push((name.to_owned(), value));
+        }
+    }
+    env.push((env_name.to_owned(), secret.to_string()));
+    env
+}

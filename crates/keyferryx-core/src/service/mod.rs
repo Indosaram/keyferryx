@@ -2,9 +2,11 @@
 
 pub mod agent;
 pub mod broker;
+pub mod exec;
 pub mod identity_broker;
 pub mod owner;
 pub mod protocol;
+pub mod redact;
 pub mod server;
 pub mod transport;
 
@@ -36,6 +38,7 @@ pub fn error_code(error: &BrokerError) -> &'static str {
         BrokerError::Audit(_) => "AUDIT_FAILED",
         BrokerError::Transport(_) => "TRANSPORT_FAILED",
         BrokerError::Json(_) => "BAD_REQUEST",
+        BrokerError::Exec(error) => error.code(),
     }
 }
 

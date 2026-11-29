@@ -1,6 +1,6 @@
 //! Allowed exchanges: header injection, literal payloads, redaction.
 
-use super::shared::{allow, uri_as, Harness, NoHeader, HEADER, SECRET, TITLE};
+use super::shared::{allow, Harness, NoHeader, HEADER, SECRET, TITLE};
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};

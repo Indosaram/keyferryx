@@ -60,7 +60,7 @@ impl BrokerClient {
 impl McpAgentClient for BrokerClient {
     fn call(
         &self,
-        request: Envelope,
+        mut request: Envelope,
     ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
         Box::pin(async move {
             let (reader, mut writer) = tokio::io::split(

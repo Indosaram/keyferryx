@@ -1,16 +1,16 @@
 //! Unix peer credential checks and the listener endpoints used by the broker.
 
 use std::future::Future;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write as _};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, BufReader};
-#[cfg(not(unix))]
 use tokio::net::TcpStream;
 use tokio::time::timeout;
+
+use std::path::{Path, PathBuf};
 
 use super::broker::{Broker, BrokerError};
 
@@ -20,6 +20,7 @@ pub const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_FRAME_BYTES: usize = 1_048_576;
 
 /// Effective uid of the current process.
+#[cfg(unix)]
 #[must_use]
 pub fn current_uid() -> u32 {
     nix::unistd::Uid::effective().as_raw()
@@ -82,14 +83,33 @@ pub async fn read_frame<R: tokio::io::AsyncReadExt + Unpin>(
     Ok(line.trim_end().to_owned())
 }
 
-/// Reads one bounded, timed NDJSON frame from an un-buffered TCP stream.
+/// Reads one bounded, timed NDJSON frame from a TCP stream.
+///
+/// Borrowing the stream keeps the caller's read position across frames.
 ///
 /// # Errors
 /// Returns a timeout, size or transport error.
-#[cfg(not(unix))]
-pub async fn read_tcp_frame(stream: &mut TcpStream, max_bytes: usize) -> io::Result<String> {
-    let mut reader = BufReader::new(stream);
-    read_frame(&mut reader, max_bytes).await
+pub async fn read_tcp_frame<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> io::Result<String> {
+    let mut line = String::new();
+    let read = timeout(FRAME_TIMEOUT, reader.read_line(&mut line))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "frame timeout"))??;
+    if read == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "peer disconnected",
+        ));
+    }
+    if line.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    Ok(line.trim_end().to_owned())
 }
 
 /// One accepted socket plus the surface-specific dispatch target it belongs to.
@@ -98,9 +118,7 @@ pub enum Accepted {
     Agent(tokio::net::UnixStream),
     #[cfg(unix)]
     Owner(tokio::net::UnixStream),
-    #[cfg(not(unix))]
     AgentTcp(TcpStream),
-    #[cfg(not(unix))]
     OwnerTcp(TcpStream),
 }
 
@@ -122,13 +140,26 @@ enum BoundKind {
     Agent(tokio::net::UnixListener),
     #[cfg(unix)]
     Owner(tokio::net::UnixListener),
-    #[cfg(not(unix))]
-    AgentTcp(tokio::net::TcpListener),
-    #[cfg(not(unix))]
-    OwnerTcp(tokio::net::TcpListener),
+    AgentTcp {
+        listener: tokio::net::TcpListener,
+        token: String,
+    },
+    OwnerTcp {
+        listener: tokio::net::TcpListener,
+        token: String,
+    },
 }
 
 impl BoundEndpoint {
+    /// Transport token written beside the endpoint at bind time.
+    fn token(&self) -> &str {
+        match &self.inner {
+            BoundKind::AgentTcp { token, .. } | BoundKind::OwnerTcp { token, .. } => token,
+            #[cfg(unix)]
+            BoundKind::Agent(_) | BoundKind::Owner(_) => "",
+        }
+    }
+
     /// Waits for one accepted connection.
     pub fn accept(&self) -> Pin<Box<dyn Future<Output = io::Result<Accepted>> + Send + '_>> {
         Box::pin(async move {
@@ -137,10 +168,12 @@ impl BoundEndpoint {
                 BoundKind::Agent(listener) => Ok(Accepted::Agent(listener.accept().await?.0)),
                 #[cfg(unix)]
                 BoundKind::Owner(listener) => Ok(Accepted::Owner(listener.accept().await?.0)),
-                #[cfg(not(unix))]
-                BoundKind::AgentTcp(listener) => Ok(Accepted::AgentTcp(listener.accept().await?.0)),
-                #[cfg(not(unix))]
-                BoundKind::OwnerTcp(listener) => Ok(Accepted::OwnerTcp(listener.accept().await?.0)),
+                BoundKind::AgentTcp { listener, .. } => {
+                    Ok(Accepted::AgentTcp(listener.accept().await?.0))
+                }
+                BoundKind::OwnerTcp { listener, .. } => {
+                    Ok(Accepted::OwnerTcp(listener.accept().await?.0))
+                }
             }
         })
     }
@@ -162,14 +195,23 @@ impl BoundEndpoint {
                 (BoundKind::Owner(_), Accepted::Owner(value)) => {
                     super::owner::serve_until_shutdown(broker, value, shutdown).await
                 }
-                #[cfg(not(unix))]
-                (BoundKind::AgentTcp(_), Accepted::AgentTcp(value)) => {
-                    super::agent::serve_tcp_until_shutdown(broker, value, shutdown).await
+                (BoundKind::AgentTcp { .. }, Accepted::AgentTcp(value)) => {
+                    super::agent::serve_tcp_until_shutdown(
+                        broker,
+                        value,
+                        self.token().to_owned(),
+                        shutdown,
+                    )
+                    .await
                 }
-                #[cfg(not(unix))]
-                (BoundKind::OwnerTcp(_), Accepted::OwnerTcp(value)) => {
-                    super::owner::serve_tcp_until_shutdown(broker, value, String::new(), shutdown)
-                        .await
+                (BoundKind::OwnerTcp { .. }, Accepted::OwnerTcp(value)) => {
+                    super::owner::serve_tcp_until_shutdown(
+                        broker,
+                        value,
+                        self.token().to_owned(),
+                        shutdown,
+                    )
+                    .await
                 }
                 _ => Err(BrokerError::Transport("endpoint surface mismatch".into())),
             }
@@ -257,32 +299,28 @@ pub fn unix_owner(home: &Path) -> io::Result<UnixEndpoint> {
     UnixEndpoint::bind(home.join("owner.sock"), false)
 }
 
-/// Loopback TCP endpoint used on non-Unix hosts.
-#[cfg(not(unix))]
+/// Loopback TCP endpoint for hosts without Unix sockets.
 #[derive(Clone, Debug)]
 pub struct TcpEndpoint {
     port: u16,
+    home: PathBuf,
     token: String,
     agent: bool,
 }
 
-#[cfg(not(unix))]
 impl TcpEndpoint {
-    const fn new(port: u16, token: String, agent: bool) -> Self {
-        Self { port, token, agent }
+    /// Creates a loopback endpoint at `port` under `home` for one surface.
+    #[must_use]
+    pub fn new(port: u16, home: &Path, token: String, agent: bool) -> Self {
+        Self {
+            port,
+            home: home.to_path_buf(),
+            token,
+            agent,
+        }
     }
 
-    /// Constructs the agent TCP endpoint.
-    pub fn agent(token: String) -> io::Result<Self> {
-        Ok(Self::new(27_741, token, true))
-    }
-
-    /// Constructs the owner TCP endpoint.
-    pub fn owner(token: String) -> io::Result<Self> {
-        Ok(Self::new(27_742, token, false))
-    }
-
-    /// Generates a transport token hex string.
+    /// Generates a non-empty 32-byte transport token as 64 hex characters.
     ///
     /// # Errors
     /// Returns an OS randomness failure.
@@ -291,9 +329,34 @@ impl TcpEndpoint {
         getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
         Ok(hex::encode(bytes))
     }
+
+    fn bind(&self) -> io::Result<BoundEndpoint> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))?;
+        let bound_port = listener.local_addr()?.port();
+        let token_file = if self.agent {
+            "agent.port"
+        } else {
+            "owner.port"
+        };
+        let contents = format!("{bound_port}\n{}\n", self.token);
+        write_private(&self.home, token_file, contents.as_bytes())?;
+        listener.set_nonblocking(true)?;
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let inner = if self.agent {
+            BoundKind::AgentTcp {
+                listener,
+                token: self.token.clone(),
+            }
+        } else {
+            BoundKind::OwnerTcp {
+                listener,
+                token: self.token.clone(),
+            }
+        };
+        Ok(BoundEndpoint { inner })
+    }
 }
 
-#[cfg(not(unix))]
 impl Endpoint for TcpEndpoint {
     fn name(&self) -> &'static str {
         if self.agent {
@@ -304,26 +367,40 @@ impl Endpoint for TcpEndpoint {
     }
 
     fn bind(&self) -> io::Result<BoundEndpoint> {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))?;
-        listener.set_nonblocking(true)?;
-        let listener = tokio::net::TcpListener::from_std(listener)?;
-        Ok(BoundEndpoint {
-            inner: if self.agent {
-                BoundKind::AgentTcp(listener)
-            } else {
-                BoundKind::OwnerTcp(listener)
-            },
-        })
+        TcpEndpoint::bind(self)
     }
+}
+
+fn write_private(home: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    let path = home.join(name);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn peer_uid_check_is_exact() {
         assert!(verify_peer_uid(501, 501));
         assert!(!verify_peer_uid(501, 502));
+    }
+
+    #[test]
+    fn tcp_token_is_32_random_bytes_as_hex() {
+        let token = TcpEndpoint::token_hex().expect("token generated");
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_ne!(token, TcpEndpoint::token_hex().expect("second token"));
     }
 }

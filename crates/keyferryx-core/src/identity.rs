@@ -1,5 +1,9 @@
 //! Broker-owned device keys and persistence. No secret-export API is provided.
-use std::{cell::RefCell, collections::HashMap, fmt, io};
+use std::{
+    collections::HashMap,
+    fmt, io,
+    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
+};
 
 mod file;
 #[cfg(target_os = "macos")]
@@ -161,7 +165,7 @@ pub fn load_for_broker(
 
 /// Ephemeral storage for tests; never accesses the OS keystore.
 #[derive(Default)]
-pub struct MemoryStore(RefCell<HashMap<DeviceId, Secret>>);
+pub struct MemoryStore(RwLock<HashMap<DeviceId, Secret>>);
 impl fmt::Debug for MemoryStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MemoryStore([REDACTED])")
@@ -169,18 +173,20 @@ impl fmt::Debug for MemoryStore {
 }
 impl IdentityStore for MemoryStore {
     fn load(&self, device: DeviceId) -> Result<Option<Secret>, IdentityError> {
-        Ok(self
-            .0
-            .borrow()
-            .get(&device)
-            .map(|secret| Secret(secret.0.clone())))
+        let guard: RwLockReadGuard<'_, HashMap<DeviceId, Secret>> =
+            self.0.read().map_err(|_| IdentityError::InvalidSecret)?;
+        Ok(guard.get(&device).map(|secret| Secret(secret.0.clone())))
     }
     fn store(&self, device: DeviceId, secret: &Secret) -> Result<(), IdentityError> {
-        self.0.borrow_mut().insert(device, Secret(secret.0.clone()));
+        let mut guard: RwLockWriteGuard<'_, HashMap<DeviceId, Secret>> =
+            self.0.write().map_err(|_| IdentityError::InvalidSecret)?;
+        guard.insert(device, Secret(secret.0.clone()));
         Ok(())
     }
     fn delete(&self, device: DeviceId) -> Result<(), IdentityError> {
-        self.0.borrow_mut().remove(&device);
+        let mut guard: RwLockWriteGuard<'_, HashMap<DeviceId, Secret>> =
+            self.0.write().map_err(|_| IdentityError::InvalidSecret)?;
+        guard.remove(&device);
         Ok(())
     }
 }

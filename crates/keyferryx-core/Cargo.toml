@@ -30,11 +30,14 @@ serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "time", "process", "io-util", "macros", "net", "sync", "rt-multi-thread", "signal"] }
-nix = { version = "0.30", features = ["socket", "user"] }
+subtle = "2"
 hex = "0.4"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 toml = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", features = ["socket", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -54,3 +57,4 @@ base64 = "0.22"
 keyferryx-core = { path = ".", features = ["scripted-presence"] }
 serde_json = "1"
 tempfile = "3"
+rusqlite = { version = "0.32", features = ["bundled"] }

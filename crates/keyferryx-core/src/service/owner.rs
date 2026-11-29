@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncWriteExt, BufReader};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -515,23 +516,6 @@ pub async fn dispatch_owner(
             let summary = broker.owner_audit_verify()?;
             Ok(json!({ "entries": summary.entries, "files": summary.files }))
         }
-        "session.mint" => {
-            let principal = params
-                .get("principal")
-                .and_then(Value::as_str)
-                .ok_or_else(|| BrokerError::BadRequest("principal is required".into()))?;
-            Ok(json!({
-                "capability": broker.owner_mint_session_capability(principal)?
-            }))
-        }
-        "session.revoke" => {
-            let principal = params
-                .get("principal")
-                .and_then(Value::as_str)
-                .ok_or_else(|| BrokerError::BadRequest("principal is required".into()))?;
-            broker.owner_revoke_session_capability(principal)?;
-            Ok(json!({ "ok": true }))
-        }
         _ => Err(BrokerError::MethodNotAvailable),
     }
 }
@@ -626,6 +610,18 @@ fn parse_revoke_target(params: &Value) -> Result<RevokeTarget, BrokerError> {
     }
 }
 
+fn unauthorized_reply(id: &str) -> Reply {
+    Reply {
+        id: id.to_owned(),
+        result: None,
+        error: Some(ErrorBody {
+            code: super::error_code(&BrokerError::Unauthorized).to_owned(),
+            message: "transport token is missing or invalid".to_owned(),
+            timeout: None,
+        }),
+    }
+}
+
 /// Serves one accepted Unix stream on the owner surface.
 #[cfg(unix)]
 pub async fn serve_unix(
@@ -690,7 +686,7 @@ pub async fn serve_until_shutdown(
                 id: request.id,
                 result: None,
                 error: Some(ErrorBody {
-                    code: "BROKER_ERROR".into(),
+                    code: super::error_code(&error).to_owned(),
                     message: error.to_string(),
                     timeout: matches!(error, BrokerError::Rejected { timeout: true })
                         .then_some(true),
@@ -701,24 +697,34 @@ pub async fn serve_until_shutdown(
     }
 }
 
-#[cfg(not(unix))]
+/// Serves one accepted TCP stream on any host.
+///
+/// # Errors
+/// Returns transport or dispatch errors.
 pub async fn serve_tcp(
     broker: Arc<Broker>,
-    mut stream: tokio::net::TcpStream,
+    stream: tokio::net::TcpStream,
     expected_token: String,
 ) -> Result<(), BrokerError> {
     let shutdown = broker.shutdown_signal();
     serve_tcp_until_shutdown(broker, stream, expected_token, shutdown).await
 }
 
-/// Serves an owner TCP stream until shutdown or disconnect.
-#[cfg(not(unix))]
+/// Serves an owner TCP stream until shutdown or disconnect; the first request must be `hello` with the token.
+///
+/// # Errors
+/// Returns transport or dispatch errors.
 pub async fn serve_tcp_until_shutdown(
     broker: Arc<Broker>,
-    mut stream: tokio::net::TcpStream,
+    stream: tokio::net::TcpStream,
     expected_token: String,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), BrokerError> {
+    if expected_token.is_empty() {
+        return Err(BrokerError::BadRequest("empty transport token".to_owned()));
+    }
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
     let mut authenticated = false;
     loop {
         if *shutdown.borrow() {
@@ -726,7 +732,7 @@ pub async fn serve_tcp_until_shutdown(
         }
         let line = tokio::select! {
             _ = shutdown.changed() => return Ok(()),
-            frame = super::transport::read_tcp_frame(&mut stream, super::transport::MAX_FRAME_BYTES) => {
+            frame = super::transport::read_tcp_frame(&mut reader, super::transport::MAX_FRAME_BYTES) => {
                 match frame {
                     Ok(line) => line,
                     Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
@@ -737,38 +743,43 @@ pub async fn serve_tcp_until_shutdown(
         let request: Envelope = match serde_json::from_str(&line) {
             Ok(request) => request,
             Err(error) => {
-                let reply = Reply {
-                    id: String::new(),
-                    result: None,
-                    error: Some(ErrorBody {
-                        code: "BAD_REQUEST".into(),
-                        message: error.to_string(),
-                        timeout: None,
-                    }),
-                };
-                write_reply_tcp(&mut stream, reply).await?;
+                write_reply(
+                    &mut writer,
+                    Reply {
+                        id: String::new(),
+                        result: None,
+                        error: Some(ErrorBody {
+                            code: "BAD_REQUEST".into(),
+                            message: error.to_string(),
+                            timeout: None,
+                        }),
+                    },
+                )
+                .await?;
                 continue;
             }
         };
         if !authenticated {
-            let token = request
-                .params
-                .get("transport_token")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if token == expected_token {
-                authenticated = true;
+            let matched = request.method == "hello"
+                && request.params["transport_token"]
+                    .as_str()
+                    .is_some_and(|presented| {
+                        bool::from(presented.as_bytes().ct_eq(expected_token.as_bytes()))
+                    });
+            if !matched {
+                write_reply(&mut writer, unauthorized_reply(&request.id)).await?;
+                continue;
             }
-            let reply = Reply {
-                id: request.id,
-                result: Some(json!({ "authenticated": authenticated })),
-                error: (!authenticated).then(|| ErrorBody {
-                    code: "UNAUTHENTICATED".into(),
-                    message: "transport token required".into(),
-                    timeout: None,
-                }),
-            };
-            write_reply_tcp(&mut stream, reply).await?;
+            authenticated = true;
+            write_reply(
+                &mut writer,
+                Reply {
+                    id: request.id,
+                    result: Some(json!({ "version": "v1" })),
+                    error: None,
+                },
+            )
+            .await?;
             continue;
         }
         let guard = broker.enter_request();
@@ -784,26 +795,15 @@ pub async fn serve_tcp_until_shutdown(
                 id: request.id,
                 result: None,
                 error: Some(ErrorBody {
-                    code: "BROKER_ERROR".into(),
+                    code: super::error_code(&error).to_owned(),
                     message: error.to_string(),
-                    timeout: None,
+                    timeout: matches!(error, BrokerError::Rejected { timeout: true })
+                        .then_some(true),
                 }),
             },
         };
-        write_reply_tcp(&mut stream, reply).await?;
+        write_reply(&mut writer, reply).await?;
     }
-}
-
-#[cfg(not(unix))]
-async fn write_reply_tcp(
-    stream: &mut tokio::net::TcpStream,
-    reply: Reply,
-) -> Result<(), BrokerError> {
-    let mut bytes = serde_json::to_vec(&reply)?;
-    bytes.push(b'\n');
-    stream.write_all(&bytes).await?;
-    stream.flush().await?;
-    Ok(())
 }
 
 async fn write_reply<W: AsyncWriteExt + Unpin>(

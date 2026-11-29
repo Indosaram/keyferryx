@@ -1,12 +1,20 @@
 //! Socket accept loops for the two externally reachable broker surfaces.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use super::broker::Broker;
+#[cfg(not(unix))]
+use super::transport::TcpEndpoint;
 use super::transport::{BoundEndpoint, Endpoint};
+
+/// Default loopback ports for TCP-only hosts.
+pub const AGENT_TCP_PORT: u16 = 27_741;
+/// Default owner loopback port for TCP-only hosts.
+pub const OWNER_TCP_PORT: u16 = 27_742;
 
 /// Starts all configured listeners on the current Tokio runtime.
 ///
@@ -93,7 +101,7 @@ pub async fn stop_all(mut tasks: JoinSet<()>) {
 /// # Errors
 /// Returns endpoint construction failures.
 pub fn default_endpoints(
-    home: &std::path::Path,
+    home: &Path,
 ) -> Result<Vec<Box<dyn Endpoint>>, super::broker::BrokerError> {
     #[cfg(unix)]
     {
@@ -104,10 +112,10 @@ pub fn default_endpoints(
     }
     #[cfg(not(unix))]
     {
-        let token_hex = super::transport::TcpEndpoint::token_hex()?;
+        let token = TcpEndpoint::token_hex()?;
         Ok(vec![
-            Box::new(super::transport::TcpEndpoint::agent(token_hex.clone())?),
-            Box::new(super::transport::TcpEndpoint::owner(token_hex)?),
+            Box::new(TcpEndpoint::new(AGENT_TCP_PORT, home, token.clone(), true)),
+            Box::new(TcpEndpoint::new(OWNER_TCP_PORT, home, token, false)),
         ])
     }
 }

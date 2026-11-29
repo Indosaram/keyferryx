@@ -14,6 +14,31 @@ pub use identity_broker::{device_id, identity_store};
 pub use protocol::{Envelope, ErrorBody, Principal, Reply};
 pub use server::{default_endpoints, start_all, stop_all};
 
+/// Maps a broker error to the stable wire error code shared by both surfaces.
+#[must_use]
+pub fn error_code(error: &BrokerError) -> &'static str {
+    match error {
+        BrokerError::Busy => "BROKER_BUSY",
+        BrokerError::Stopped => "BROKER_STOPPED",
+        BrokerError::BadRequest(_) => "BAD_REQUEST",
+        BrokerError::MethodNotAvailable => "METHOD_NOT_AVAILABLE",
+        BrokerError::Unauthorized => "UNAUTHORIZED",
+        BrokerError::NotImplemented => "NOT_IMPLEMENTED",
+        BrokerError::Unsupported => "UNSUPPORTED",
+        BrokerError::Denied => "DENIED",
+        BrokerError::Rejected { .. } => "REJECTED",
+        BrokerError::Presence(error) => broker::presence_error_code(error),
+        BrokerError::Identity(_) => "IDENTITY_FAILED",
+        BrokerError::Store(_) => "STORE_FAILED",
+        BrokerError::Lease(_) => "LEASE_FAILED",
+        BrokerError::LeaseState(_) => "LEASE_STATE_FAILED",
+        BrokerError::Policy(_) => "POLICY_FAILED",
+        BrokerError::Audit(_) => "AUDIT_FAILED",
+        BrokerError::Transport(_) => "TRANSPORT_FAILED",
+        BrokerError::Json(_) => "BAD_REQUEST",
+    }
+}
+
 /// Key under which registered agent capabilities are persisted in store meta.
 pub const CAPABILITY_KEY: &str = "agent_capabilities";
 

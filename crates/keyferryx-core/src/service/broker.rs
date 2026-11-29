@@ -43,6 +43,8 @@ pub enum BrokerError {
     BadRequest(String),
     #[error("method is not available on this surface")]
     MethodNotAvailable,
+    #[error("transport token is missing or invalid")]
+    Unauthorized,
     #[error("method is reserved for a later wave")]
     NotImplemented,
     #[error("method is unsupported by this broker")]
@@ -235,6 +237,7 @@ impl Broker {
         sync_epoch_anchor(&mut store, leases.state_epoch())?;
         let (policy, integrity) = load_policy(&store, identity.verifying_key());
         let audit = Audit::open(&config.home, &identity, audit_rotation_bytes())?;
+        let policy_integrity = integrity;
         let mut token = [0_u8; 32];
         random_fill(&mut token)?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -247,13 +250,23 @@ impl Broker {
             audit: Mutex::new(audit),
             writer_epoch,
             policy: Mutex::new(policy),
-            policy_integrity: integrity,
+            policy_integrity,
             approvals: Mutex::new(BTreeMap::new()),
             transport_token: hex::encode(token),
             inflight: AtomicUsize::new(0),
             shutdown_tx,
             shutdown_rx,
         });
+        if let Some(event) = policy_integrity {
+            broker.record(
+                Event::PolicyIntegrity,
+                "broker",
+                None,
+                None,
+                Some(event.to_string()),
+                None,
+            )?;
+        }
         broker.record(Event::BrokerStarted, "broker", None, None, None, None)?;
         Ok(broker)
     }
@@ -670,6 +683,8 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "owner_decide"
             | "owner_approvals_list"
             | "owner_policy_apply"
+            | "session.mint"
+            | "session.revoke"
     )
 }
 

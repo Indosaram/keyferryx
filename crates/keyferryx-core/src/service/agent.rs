@@ -3,23 +3,22 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use crate::audit::Event;
 use crate::lease::{revoke_lease, revoke_principal, Purpose};
 use crate::policy::PolicyDecision;
 
-use super::broker::{
-    is_forbidden_agent_method, parse_item_id, parse_purpose, presence_error_code, Broker,
-    BrokerError,
-};
+use super::broker::{is_forbidden_agent_method, parse_item_id, parse_purpose, Broker, BrokerError};
 use super::protocol::{
     ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseStatus, Principal,
     Reply, Status,
 };
+#[cfg(unix)]
 use super::transport::read_frame;
-#[cfg(not(unix))]
 use super::transport::read_tcp_frame;
 
 /// Agent-side methods that have a real implementation in this wave.
@@ -92,10 +91,9 @@ async fn hello(
     let capability = params.get("capability").and_then(Value::as_str);
     let token = params.get("transport_token").and_then(Value::as_str);
     if let Some(expected) = transport_token {
-        if token != Some(expected) {
-            return Err(BrokerError::BadRequest(
-                "transport token required".to_owned(),
-            ));
+        let matched = token.is_some_and(|presented| constant_time_eq(presented, expected));
+        if !matched {
+            return Err(BrokerError::Unauthorized);
         }
     }
     *principal = match capability {
@@ -355,27 +353,17 @@ pub async fn serve_until_shutdown(
     }
 }
 
-/// Serves one accepted TCP stream on non-Unix hosts.
-#[cfg(not(unix))]
+/// Serves one accepted TCP stream on any host.
+///
+/// # Errors
+/// Returns transport or dispatch errors.
 pub async fn serve_tcp(
     broker: Arc<Broker>,
-    mut stream: TcpStream,
+    stream: TcpStream,
     expected_token: String,
 ) -> Result<(), BrokerError> {
-    let mut principal = Principal::Anonymous;
-    loop {
-        let line = read_tcp_frame(&mut stream, 1_048_576).await?;
-        let reply = handle_line(
-            &broker,
-            &mut principal,
-            &line,
-            Some(expected_token.as_str()),
-        )
-        .await;
-        let bytes = serde_json::to_vec(&reply)?;
-        stream.write_all(&bytes).await?;
-        stream.write_all(b"\n").await?;
-    }
+    let shutdown = broker.shutdown_signal();
+    serve_tcp_until_shutdown(broker, stream, expected_token, shutdown).await
 }
 
 /// Parses and dispatches one line into a reply envelope.
@@ -421,42 +409,33 @@ pub async fn handle_line(
 }
 
 fn error_code(error: &BrokerError) -> &'static str {
-    match error {
-        BrokerError::Busy => "BROKER_BUSY",
-        BrokerError::Stopped => "BROKER_STOPPED",
-        BrokerError::BadRequest(_) => "BAD_REQUEST",
-        BrokerError::MethodNotAvailable => "METHOD_NOT_AVAILABLE",
-        BrokerError::NotImplemented => "NOT_IMPLEMENTED",
-        BrokerError::Unsupported => "UNSUPPORTED",
-        BrokerError::Denied => "DENIED",
-        BrokerError::Rejected { .. } => "REJECTED",
-        BrokerError::Presence(error) => presence_error_code(error),
-        BrokerError::Identity(_) => "IDENTITY_FAILED",
-        BrokerError::Store(_) => "STORE_FAILED",
-        BrokerError::Lease(_) => "LEASE_FAILED",
-        BrokerError::LeaseState(_) => "LEASE_STATE_FAILED",
-        BrokerError::Policy(_) => "POLICY_FAILED",
-        BrokerError::Audit(_) => "AUDIT_FAILED",
-        BrokerError::Transport(_) => "TRANSPORT_FAILED",
-        BrokerError::Json(_) => "BAD_REQUEST",
-    }
+    super::error_code(error)
 }
 
-/// Serves a TCP stream until shutdown or disconnect.
-#[cfg(not(unix))]
+/// Serves a TCP stream until shutdown or disconnect; the first request must be `hello` with the token.
+///
+/// # Errors
+/// Returns transport or dispatch errors.
 pub async fn serve_tcp_until_shutdown(
     broker: Arc<Broker>,
-    mut stream: TcpStream,
+    stream: TcpStream,
+    expected_token: String,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), BrokerError> {
+    if expected_token.is_empty() {
+        return Err(BrokerError::BadRequest("empty transport token".to_owned()));
+    }
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
     let mut principal = Principal::Anonymous;
+    let mut authenticated = false;
     loop {
         if *shutdown.borrow() {
             return Ok(());
         }
         let line = tokio::select! {
             _ = shutdown.changed() => return Ok(()),
-            frame = read_tcp_frame(&mut stream, super::transport::MAX_FRAME_BYTES) => {
+            frame = read_tcp_frame(&mut reader, super::transport::MAX_FRAME_BYTES) => {
                 match frame {
                     Ok(line) => line,
                     Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
@@ -464,10 +443,40 @@ pub async fn serve_tcp_until_shutdown(
                 }
             }
         };
-        let reply = handle_line(&broker, &mut principal, &line, None).await;
-        let bytes = serde_json::to_vec(&reply)?;
-        stream.write_all(&bytes).await?;
-        stream.write_all(b"\n").await?;
+        let reply = if authenticated {
+            handle_line(&broker, &mut principal, &line, None).await
+        } else {
+            match serde_json::from_str::<Envelope>(&line) {
+                Ok(envelope)
+                    if envelope.method == "hello"
+                        && envelope.params["transport_token"].as_str().is_some_and(
+                            |presented| constant_time_eq(presented, &expected_token),
+                        ) =>
+                {
+                    authenticated = true;
+                    handle_line(&broker, &mut principal, &line, None).await
+                }
+                Ok(envelope) => unauthorized_reply(&envelope.id),
+                Err(_) => unauthorized_reply("unknown"),
+            }
+        };
+        write_reply(&mut writer, reply).await?;
+    }
+}
+
+fn constant_time_eq(presented: &str, expected: &str) -> bool {
+    bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+fn unauthorized_reply(id: &str) -> Reply {
+    Reply {
+        id: id.to_owned(),
+        result: None,
+        error: Some(ErrorBody {
+            code: error_code(&BrokerError::Unauthorized).to_owned(),
+            message: "transport token is missing or invalid".to_owned(),
+            timeout: None,
+        }),
     }
 }
 

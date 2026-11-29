@@ -180,7 +180,7 @@ impl McpAgentClient for SocketAgentClient {
 }
 
 #[derive(Clone)]
-struct KeyferryxMcp {
+pub struct KeyferryxMcp {
     client: Arc<dyn McpAgentClient>,
     browser_fill: bool,
 }
@@ -209,10 +209,10 @@ impl ToolFailure {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct EmptyParams {}
+pub struct EmptyParams {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct AccessRequest {
+pub struct AccessRequest {
     /// Vault item id (metadata is listed by `list_items`).
     item: String,
     /// Purpose kind: `browser_fill`, `http`, `exec`, or `ssh`.
@@ -222,7 +222,7 @@ struct AccessRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct ExecRequest {
+pub struct ExecRequest {
     lease_token: Option<String>,
     item: Option<String>,
     env_name: Option<String>,
@@ -235,7 +235,7 @@ struct ExecRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct HttpRequest {
+pub struct HttpRequest {
     lease_token: Option<String>,
     item: Option<String>,
     method: String,
@@ -246,17 +246,17 @@ struct HttpRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct LeaseIdRequest {
+pub struct LeaseIdRequest {
     lease_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct RevokeRequest {
+pub struct RevokeRequest {
     lease_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-struct BrowserFillRequest {
+pub struct BrowserFillRequest {
     item: String,
     tab: String,
 }

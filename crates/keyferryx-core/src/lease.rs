@@ -30,9 +30,28 @@ pub const MAX_PARAM_BYTES: usize = 256;
 
 /// Shells and interpreters that can turn an argument into arbitrary code.
 pub const INTERPRETERS: &[&str] = &[
-    "sh", "bash", "zsh", "fish", "dash", "ksh", "pwsh", "powershell", "cmd", "python",
-    "python3", "node", "bun", "deno", "perl", "ruby", "php", "lua", "osascript", "env",
-    "xargs", "busybox",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ksh",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "python",
+    "python3",
+    "node",
+    "bun",
+    "deno",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "osascript",
+    "env",
+    "xargs",
+    "busybox",
 ];
 
 /// One placeholder in an exec argv template. Parameters never carry secrets.
@@ -154,9 +173,12 @@ impl LeasePurpose {
         let canonical =
             std::fs::canonicalize(&input.program_path).map_err(|_| LeaseError::NonCanonicalPath)?;
         if !canonical.is_absolute()
-            || canonical
-                .components()
-                .any(|part| matches!(part, std::path::Component::CurDir | std::path::Component::ParentDir))
+            || canonical.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            })
         {
             return Err(LeaseError::NonCanonicalPath);
         }

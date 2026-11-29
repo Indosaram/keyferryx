@@ -280,7 +280,10 @@ fn render_argv_accepts_valid_param_and_rejects_invalid_params() {
         render_argv(&slots, &too_long),
         Err(LeaseError::ParamTooLong)
     ));
-    assert!(matches!(render_argv(&slots, &nul), Err(LeaseError::NulByte)));
+    assert!(matches!(
+        render_argv(&slots, &nul),
+        Err(LeaseError::NulByte)
+    ));
     assert!(matches!(
         render_argv(&slots, &extra),
         Err(LeaseError::UnexpectedParam(_))

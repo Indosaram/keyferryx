@@ -42,7 +42,8 @@ pub fn verify(
     let signature_bytes = URL_SAFE_NO_PAD
         .decode(signature)
         .map_err(|_| LeaseError::MalformedToken)?;
-    let signature = Signature::from_slice(&signature_bytes).map_err(|_| LeaseError::MalformedToken)?;
+    let signature =
+        Signature::from_slice(&signature_bytes).map_err(|_| LeaseError::MalformedToken)?;
     let verifying_key = store.verifying_key();
     verifying_key
         .verify(payload.as_bytes(), &signature)

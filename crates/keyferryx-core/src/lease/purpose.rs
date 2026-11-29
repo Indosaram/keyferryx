@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
-use super::{ArgSlot, LeaseError, MAX_PARAM_BYTES, INTERPRETERS};
+use super::{ArgSlot, LeaseError, INTERPRETERS, MAX_PARAM_BYTES};
 
 /// Returns true when the canonical file name names a shell or interpreter.
 pub fn is_interpreter(path: &Path) -> bool {
@@ -48,8 +48,8 @@ pub fn render_argv(
                     return Err(LeaseError::NulByte);
                 }
                 let anchored = format!("^(?:{pattern})$");
-                let regex =
-                    Regex::new(&anchored).map_err(|_| LeaseError::InvalidPattern(pattern.clone()))?;
+                let regex = Regex::new(&anchored)
+                    .map_err(|_| LeaseError::InvalidPattern(pattern.clone()))?;
                 if !regex.is_match(value) {
                     return Err(LeaseError::PatternMismatch(name.clone()));
                 }

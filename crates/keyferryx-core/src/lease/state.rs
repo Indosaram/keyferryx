@@ -1,6 +1,10 @@
 //! Signed lease use-count and revocation state with fail-safe load.
 
-use std::{collections::BTreeSet, fs, io, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, Signer, Verifier};
@@ -124,8 +128,8 @@ impl<'a> LeaseStateStore<'a> {
         };
         let parsed: StateFile =
             serde_json::from_slice(&bytes).map_err(|_| LeaseStoreError::Parse)?;
-        let valid = parsed.device_id == identity.device_id().to_string()
-            && parsed.verify(identity).is_ok();
+        let valid =
+            parsed.device_id == identity.device_id().to_string() && parsed.verify(identity).is_ok();
         let integrity_failed = !valid;
         let state = if valid {
             parsed
@@ -206,7 +210,10 @@ impl<'a> LeaseStateStore<'a> {
                     .ok_or(LeaseStoreError::IntegrityFailed)?
             }
         };
-        let next = record.uses.checked_add(1).ok_or(LeaseError::MaxUsesExceeded)?;
+        let next = record
+            .uses
+            .checked_add(1)
+            .ok_or(LeaseError::MaxUsesExceeded)?;
         if next > lease.max_uses {
             return Err(LeaseError::MaxUsesExceeded);
         }
@@ -304,7 +311,10 @@ impl<'a> LeaseStateStore<'a> {
 ///
 /// # Errors
 /// Returns a lease-state persistence error.
-pub fn revoke_lease(store: &mut LeaseStateStore<'_>, lease_id: Uuid) -> Result<(), LeaseStoreError> {
+pub fn revoke_lease(
+    store: &mut LeaseStateStore<'_>,
+    lease_id: Uuid,
+) -> Result<(), LeaseStoreError> {
     store.revoke_lease(lease_id)
 }
 

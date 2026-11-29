@@ -1,7 +1,7 @@
 //! Token issuance and verification for signed lease metadata.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use ed25519_dalek::{Signature, Signer, Verifier};
+use ed25519_dalek::{Signature, Verifier};
 
 use crate::identity::Identity;
 

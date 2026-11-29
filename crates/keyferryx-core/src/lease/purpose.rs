@@ -70,7 +70,7 @@ pub fn render_argv(
 /// # Errors
 /// Returns an I/O error when the file cannot be read.
 pub fn hash_executable(canonical_path: &Path) -> Result<[u8; 32], LeaseError> {
-    let bytes = fs::read(canonical_path)?;
+    let bytes = fs::read(canonical_path).map_err(|error| LeaseError::Hash(error.to_string()))?;
     Ok(Sha256::digest(bytes).into())
 }
 

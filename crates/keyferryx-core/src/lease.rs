@@ -267,7 +267,7 @@ impl Lease {
 }
 
 /// Every failure is metadata-only; no token or secret is included.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LeaseError {
     /// Token is malformed or not base64url.
@@ -335,7 +335,16 @@ pub enum LeaseError {
     NulByte,
     /// Could not hash the pinned executable.
     #[error("executable hashing failed")]
-    Hash(#[from] std::io::Error),
+    Hash(String),
+}
+
+impl From<LeaseStoreError> for LeaseError {
+    fn from(error: LeaseStoreError) -> Self {
+        match error {
+            LeaseStoreError::IntegrityFailed => Self::Revoked,
+            other => Self::Hash(other.to_string()),
+        }
+    }
 }
 
 #[cfg(test)]

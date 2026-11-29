@@ -6,8 +6,7 @@ use ed25519_dalek::{Signature, Verifier};
 use crate::identity::Identity;
 
 use super::{
-    state::check_time, validate_http, HttpPurpose, Lease, LeaseError, LeaseStateStore, Purpose,
-    MAX_TTL,
+    state::check_time, validate_http, Lease, LeaseError, LeaseStateStore, Purpose, MAX_TTL,
 };
 
 /// Encodes a token as `base64url(postcard(lease)).base64url(signature)`.
@@ -28,18 +27,6 @@ pub fn issue(
     let signature = URL_SAFE_NO_PAD.encode(identity.sign(encoded.as_bytes()).to_bytes());
     state.register(lease.lease_id)?;
     Ok(format!("{encoded}.{signature}"))
-}
-
-/// Registers the lease before issuance, keeping the token payload unchanged.
-///
-/// # Errors
-/// Returns a validation or persistence error.
-pub fn issue_and_record(
-    identity: &Identity,
-    lease: &Lease,
-    state: &mut LeaseStateStore<'_>,
-) -> Result<String, LeaseError> {
-    issue(identity, lease, state)
 }
 
 /// Validates every field that a hand-constructed `Lease` could forge.

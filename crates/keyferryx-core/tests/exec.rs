@@ -8,7 +8,6 @@ use keyferryx_core::identity::{DeviceId, FileStore};
 use keyferryx_core::lease::{revoke_lease, sync_epoch_anchor, ArgSlot};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
-use keyferryx_core::service::protocol::ApprovalOutcome;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::{json, Value};
@@ -291,16 +290,13 @@ async fn exec_lease_with_approval(
         )],
     )
     .await;
-    let decision = approver.await.expect("approver task");
+    approver.await.expect("approver task").expect("owner decision");
     if let Some(error) = &replies[0].error {
         return Err(error.code.clone());
     }
-    let grant = match decision {
-        Ok(ApprovalOutcome::Lease(grant)) => grant,
-        Ok(other) => return Err(format!("unexpected approval outcome: {other:?}")),
-        Err(error) => return Err(error.to_string()),
-    };
-    *harness.last_lease_id.lock().expect("lease id mutex") = Some(grant.lease_id);
+    let lease_id: Uuid = serde_json::from_value(result(&replies[0])["lease_id"].clone())
+        .expect("lease id");
+    *harness.last_lease_id.lock().expect("lease id mutex") = Some(lease_id);
     Ok(result(&replies[0])["token"]
         .as_str()
         .expect("lease token")
@@ -359,13 +355,11 @@ async fn exec_lease_with_ttl(
         )],
     )
     .await;
-    let decision = approver.await.expect("approver task");
+    approver.await.expect("approver task").expect("owner decision");
     assert!(replies[0].error.is_none(), "{:?}", replies[0].error);
-    let grant = match decision {
-        Ok(ApprovalOutcome::Lease(grant)) => grant,
-        other => panic!("unexpected approval outcome: {other:?}"),
-    };
-    *harness.last_lease_id.lock().expect("lease id mutex") = Some(grant.lease_id);
+    let lease_id: Uuid = serde_json::from_value(result(&replies[0])["lease_id"].clone())
+        .expect("lease id");
+    *harness.last_lease_id.lock().expect("lease id mutex") = Some(lease_id);
     result(&replies[0])["token"]
         .as_str()
         .expect("lease token")

@@ -290,12 +290,15 @@ async fn exec_lease_with_approval(
         )],
     )
     .await;
-    approver.await.expect("approver task").expect("owner decision");
+    approver
+        .await
+        .expect("approver task")
+        .expect("owner decision");
     if let Some(error) = &replies[0].error {
         return Err(error.code.clone());
     }
-    let lease_id: Uuid = serde_json::from_value(result(&replies[0])["lease_id"].clone())
-        .expect("lease id");
+    let lease_id: Uuid =
+        serde_json::from_value(result(&replies[0])["lease_id"].clone()).expect("lease id");
     *harness.last_lease_id.lock().expect("lease id mutex") = Some(lease_id);
     Ok(result(&replies[0])["token"]
         .as_str()
@@ -355,10 +358,13 @@ async fn exec_lease_with_ttl(
         )],
     )
     .await;
-    approver.await.expect("approver task").expect("owner decision");
+    approver
+        .await
+        .expect("approver task")
+        .expect("owner decision");
     assert!(replies[0].error.is_none(), "{:?}", replies[0].error);
-    let lease_id: Uuid = serde_json::from_value(result(&replies[0])["lease_id"].clone())
-        .expect("lease id");
+    let lease_id: Uuid =
+        serde_json::from_value(result(&replies[0])["lease_id"].clone()).expect("lease id");
     *harness.last_lease_id.lock().expect("lease id mutex") = Some(lease_id);
     result(&replies[0])["token"]
         .as_str()

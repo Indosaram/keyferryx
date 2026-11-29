@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use keyferryx_core::identity::{DeviceId, FileStore};
-use keyferryx_core::import::{parse_import, ImportFormat, ImportReport};
+use keyferryx_core::import::{parse_import, ImportFormat};
 use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
 use keyferryx_core::store::{ItemKind, SecretString};

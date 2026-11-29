@@ -419,7 +419,7 @@ async fn socket_agent_client_keeps_authenticated_principal_across_calls() {
         .owner_policy_apply(&format!(
             r#"
 [[rule]]
-match = {{ principal = "{principal}", machine = "*", item = "{item}", purpose = "browser_fill" }}
+match = {{ principal = "{principal}", machine = "*", item = "{item}", purpose = "browser" }}
 action = "allow"
 "#
         ))

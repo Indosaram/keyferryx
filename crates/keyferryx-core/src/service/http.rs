@@ -136,6 +136,7 @@ pub(crate) async fn execute(
     check_target(broker, principal, &item_id, &lease, &target, &host_allow)?;
 
     let stored = broker.store()?.get(&item_id)?;
+    let title = stored.item.title.clone();
     let secret = secret_from(stored.item.secret);
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -222,7 +223,7 @@ pub(crate) async fn execute(
             &lease,
             response,
             secret.as_str(),
-            &stored.item.title,
+            &title,
         )
         .await;
     }

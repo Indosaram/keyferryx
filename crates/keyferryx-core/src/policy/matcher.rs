@@ -207,17 +207,17 @@ mod tests {
         let value = "a".repeat(20_000);
 
         let started = Instant::now();
-        let matched = compiled.matches(&format!("{value}b"));
-        let rejected = compiled.matches(&value);
+        let with_tail = compiled.matches(&format!("{value}b"));
+        let without_tail = compiled.matches(&value);
         let elapsed = started.elapsed();
 
         assert!(
-            matched,
+            with_tail,
             "the final star absorbs the remaining a's before 'b'"
         );
         assert!(
-            rejected,
-            "without a trailing 'b' the near-miss must be refused"
+            !without_tail,
+            "the pattern ends in a literal 'b', so a value without one must miss"
         );
         assert!(!compiled.matches(&"a".repeat(41)), "too short to match");
         assert!(

@@ -77,10 +77,19 @@ fn request(id: &str, method: &str, params: Value) -> String {
 }
 
 async fn roundtrip(path: &PathBuf, lines: &[String]) -> Vec<keyferryx_core::service::Reply> {
-    let stream = timeout(STEP, tokio::net::UnixStream::connect(path))
-        .await
-        .expect("connect within bound")
-        .expect("connect socket");
+    let stream = timeout(STEP, async {
+        loop {
+            match tokio::net::UnixStream::connect(path).await {
+                Ok(stream) => return stream,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => panic!("connect socket: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("connect within bound");
     let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
     for line in lines {
@@ -265,7 +274,7 @@ async fn socket_approval_denial_rejects_agent_request() {
             "request_lease",
             json!({
                 "item": id.to_string(),
-                "purpose": {"type": "browser_fill", "origin": "https://example.test"},
+                "purpose": {"kind": "browser_fill", "origin": "https://example.test"},
                 "reason": "deny me",
             }),
         )],
@@ -322,7 +331,7 @@ async fn socket_approval_grants_lease_for_registered_agent() {
                 "request_lease",
                 json!({
                     "item": id.to_string(),
-                    "purpose": {"type": "browser_fill", "origin": "https://example.test"},
+                    "purpose": {"kind": "browser_fill", "origin": "https://example.test"},
                     "reason": "approve me",
                 }),
             ),
@@ -365,7 +374,7 @@ async fn unapproved_request_times_out_as_rejected() {
             "request_lease",
             json!({
                 "item": id.to_string(),
-                "purpose": {"type": "browser_fill", "origin": "https://example.test"},
+                "purpose": {"kind": "browser_fill", "origin": "https://example.test"},
                 "reason": "nobody decides",
             }),
         )],

@@ -14,3 +14,5 @@ mod tests {
 }
 
 pub mod presence;
+
+pub mod lease;

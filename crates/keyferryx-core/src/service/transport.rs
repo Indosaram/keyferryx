@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -62,7 +62,7 @@ pub fn verify_unix_peer(stream: &tokio::net::UnixStream, expected_uid: u32) -> i
 ///
 /// # Errors
 /// Returns a timeout, size or transport error.
-pub async fn read_frame<R: AsyncReadExt + Unpin>(
+pub async fn read_frame<R: tokio::io::AsyncReadExt + Unpin>(
     reader: &mut BufReader<R>,
     max_bytes: usize,
 ) -> io::Result<String> {

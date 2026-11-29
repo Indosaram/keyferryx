@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 use crate::audit::{Audit, AuditError, Event, Record, WriterGuard, WriterLock};
 use crate::identity::{DeviceId, Identity, IdentityStore};
 use crate::lease::{
-    issue as issue_lease_token, open_anchored, sync_epoch_anchor, Lease, LeaseStateStore,
-    LeaseStoreError, Purpose,
+    issue as issue_lease_token, open_anchored, sync_epoch_anchor, Lease, LeasePurpose,
+    LeaseStateStore, LeaseStoreError, Purpose,
 };
 use crate::policy::{
     load_policy, Policy, PolicyEngine, PolicyError, PolicyIntegrityEvent, PolicyRequest,

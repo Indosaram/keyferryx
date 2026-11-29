@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncWriteExt as _, BufReader};
+use tokio::io::BufReader;
 use uuid::Uuid;
 
 use crate::audit::Event;

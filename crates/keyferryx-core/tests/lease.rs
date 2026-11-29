@@ -160,7 +160,7 @@ fn revocations_by_id_principal_item_and_all_block_verification() {
         verify(&all_token, NOW, "machine-a", "agent-4", &mut all_store),
         Err(LeaseError::Revoked)
     ));
-    let mut reopened = LeaseStateStore::open(home.path(), &identity).unwrap();
+    let reopened = LeaseStateStore::open(home.path(), &identity).unwrap();
     assert!(reopened.is_revoked(&all_lease.lease_id));
 }
 

@@ -182,8 +182,7 @@ pub async fn audit(
                 .await
         }
         AuditCommand::Stats(args) => {
-            parse_stats_window(&args.since)
-                .map_err(|error| Error::Usage(error.to_string()))?;
+            parse_stats_window(&args.since).map_err(|error| Error::Usage(error.to_string()))?;
             transport
                 .call(
                     Surface::Owner,

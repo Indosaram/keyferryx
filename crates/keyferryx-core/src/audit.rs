@@ -317,7 +317,7 @@ impl Audit {
                 record,
             },
             ts,
-        )?;
+        );
         let line = format!(
             "{}\n",
             serde_json::to_string(&entry).map_err(|_| AuditError::Malformed)?
@@ -384,9 +384,6 @@ impl Audit {
                         issued_in_window.push(lease.clone());
                     }
                 }
-                "lease_used" | "item_added" | "item_updated" | "item_deleted" | "device_added"
-                | "device_revoked" | "policy_applied" | "policy_integrity" | "broker_started"
-                | "broker_stopped" => {}
                 _ => {}
             }
         }
@@ -471,7 +468,7 @@ impl Audit {
         Ok(entries)
     }
 
-    fn sign(&self, entry: &NewEntry<'_>, ts: u64) -> Result<Entry, AuditError> {
+    fn sign(&self, entry: &NewEntry<'_>, ts: u64) -> Entry {
         let mut signed = Entry {
             seq: entry.seq,
             ts,
@@ -488,7 +485,7 @@ impl Audit {
         };
         let hash = Sha256::digest(signed.unsigned_bytes());
         signed.sig = hex(&self.signing.sign(&hash).to_bytes());
-        Ok(signed)
+        signed
     }
 
     fn paths(&self) -> Result<Vec<PathBuf>, AuditError> {

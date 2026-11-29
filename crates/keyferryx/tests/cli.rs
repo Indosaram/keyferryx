@@ -409,11 +409,7 @@ mod sockets {
     async fn audit_stats_returns_verified_counts_over_real_owner_socket() {
         // Given a real broker with one seeded item-added event containing a canary secret.
         let harness = Harness::new(accepting());
-        add_item(
-            &harness,
-            "33333333-3333-4333-8333-333333333333",
-            CANARY,
-        );
+        add_item(&harness, "33333333-3333-4333-8333-333333333333", CANARY);
         // When
         let output = harness
             .command()

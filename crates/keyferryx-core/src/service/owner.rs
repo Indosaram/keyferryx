@@ -449,12 +449,8 @@ impl Broker {
     /// # Errors
     /// Returns an invalid-window error or the first integrity failure.
     pub fn owner_audit_stats(&self, since: Option<&str>) -> Result<AuditStats, BrokerError> {
-        let seconds = match since {
-            Some(text) => parse_stats_window(text)
-                .map_err(|error| BrokerError::BadRequest(error.to_string()))?,
-            None => parse_stats_window("24h")
-                .map_err(|error| BrokerError::BadRequest(error.to_string()))?,
-        };
+        let seconds = parse_stats_window(since.unwrap_or("24h"))
+            .map_err(|error| BrokerError::BadRequest(error.to_string()))?;
         Ok(self.audit()?.stats(seconds)?)
     }
 
@@ -651,8 +647,14 @@ pub async fn dispatch_owner(
             Ok(json!({ "entries": summary.entries, "files": summary.files }))
         }
         "audit.stats" => {
-            let since = params.get("since").and_then(Value::as_str);
-            Ok(serde_json::to_value(broker.owner_audit_stats(since)?)?)
+            let since = match params.get("since") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) => Some(text.clone()),
+                Some(Value::Number(number)) => Some(number.to_string()),
+                Some(_) => return Err(BrokerError::BadRequest("invalid since window".into())),
+            };
+            let stats = broker.owner_audit_stats(since.as_deref())?;
+            Ok(serde_json::to_value(stats)?)
         }
         _ => Err(BrokerError::MethodNotAvailable),
     }

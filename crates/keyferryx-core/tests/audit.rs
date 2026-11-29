@@ -334,7 +334,12 @@ fn stats_count_events_only_inside_the_window() {
         (recent, lease_use),
         (
             recent,
-            event(Event::LeaseDenied, "agent-a", Some("item-1"), Some("policy")),
+            event(
+                Event::LeaseDenied,
+                "agent-a",
+                Some("item-1"),
+                Some("policy"),
+            ),
         ),
         (
             recent,
@@ -344,7 +349,12 @@ fn stats_count_events_only_inside_the_window() {
         (old, old_lease),
         (
             old,
-            event(Event::LeaseDenied, "old-agent", Some("old-item"), Some("old-reason")),
+            event(
+                Event::LeaseDenied,
+                "old-agent",
+                Some("old-item"),
+                Some("old-reason"),
+            ),
         ),
     ];
     fixture.sort_by_key(|(ts, _)| *ts);

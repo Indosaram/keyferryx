@@ -237,14 +237,7 @@ impl Broker {
         let item = build_item(id.clone(), input);
         let mut store = self.store()?;
         store.update(&item)?;
-        self.record(
-            Event::ItemUpdated,
-            "owner",
-            Some(id),
-            None,
-            None,
-            None,
-        )?;
+        self.record(Event::ItemUpdated, "owner", Some(id), None, None, None)?;
         Ok(())
     }
 
@@ -504,13 +497,7 @@ impl Broker {
                 } else {
                     Event::LeaseDenied
                 };
-                self.record_denied(
-                    event,
-                    "owner",
-                    None,
-                    None,
-                    presence_denial_reason(&error),
-                )?;
+                self.record_denied(event, "owner", None, None, presence_denial_reason(&error))?;
                 Err(BrokerError::Presence(error))
             }
         }

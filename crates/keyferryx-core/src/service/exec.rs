@@ -126,19 +126,10 @@ pub async fn execute(
     request: &ExecRequest<'_>,
 ) -> Result<ExecResult, ExecError> {
     let outcome = run(broker, request).await;
-    let reason = outcome
-        .as_ref()
-        .err()
-        .map(exec_denial_reason);
+    let reason = outcome.as_ref().err().map(exec_denial_reason);
     if let Some(reason) = reason {
         broker
-            .record_denied(
-                Event::LeaseDenied,
-                request.principal,
-                None,
-                None,
-                reason,
-            )
+            .record_denied(Event::LeaseDenied, request.principal, None, None, reason)
             .map_err(|error| ExecError::Audit(error.to_string()))?;
     } else {
         broker

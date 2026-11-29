@@ -13,8 +13,7 @@ use keyferryx_core::store::default_home;
 use rmcp::{
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock},
-    tool, tool_router, ServiceExt,
-    transport::IntoTransport,
+    tool, tool_router, transport::IntoTransport, ServiceExt,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;

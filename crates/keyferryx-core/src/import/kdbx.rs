@@ -59,10 +59,7 @@ pub fn build_kdbx_fixture(
     }
     let mut bytes = Vec::new();
     database
-        .save(
-            &mut bytes,
-            DatabaseKey::new().with_password(KDBX_PASSWORD),
-        )
+        .save(&mut bytes, DatabaseKey::new().with_password(KDBX_PASSWORD))
         .map_err(|error| ImportError::Kdbx(error.to_string()))?;
     Ok(bytes)
 }
@@ -93,7 +90,10 @@ fn convert_entry(entry: &Entry, groups: &[String]) -> Result<ImportedItem, Impor
     let username = entry.get("UserName").map(str::to_owned);
     let password = entry.get("Password").unwrap_or_default().to_owned();
     let url = entry.get("URL").map(str::to_owned);
-    let notes = entry.get("otp").or_else(|| entry.get("Notes")).map(str::to_owned);
+    let notes = entry
+        .get("otp")
+        .or_else(|| entry.get("Notes"))
+        .map(str::to_owned);
     let mut fields = std::collections::BTreeMap::new();
     for (key, value) in &entry.fields {
         if matches!(key.as_str(), "Title" | "UserName" | "Password") {

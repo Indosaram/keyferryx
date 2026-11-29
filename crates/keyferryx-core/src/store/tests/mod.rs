@@ -9,6 +9,7 @@ use crate::{
 mod crud;
 mod integrity;
 mod rekey;
+mod sync;
 
 fn identity() -> Identity {
     load_for_broker(&MemoryStore::default(), DeviceId::new()).expect("ephemeral identity")

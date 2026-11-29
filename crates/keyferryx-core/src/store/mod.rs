@@ -19,9 +19,14 @@ mod devices;
 mod items;
 mod rekey;
 mod schema;
+mod sync;
 mod types;
 
 pub use schema::default_home;
+pub use sync::SyncRecord;
+
+/// Raw encrypted blob with routing metadata from an item row.
+pub type SyncBlob = (i64, i64, bool, String, Option<Vec<u8>>);
 #[cfg(test)]
 pub(crate) use schema::home_from;
 pub use types::{

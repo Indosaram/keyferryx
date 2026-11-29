@@ -8,8 +8,8 @@ use keyferryx_core::{
     identity::{load_for_broker, DeviceId, Identity, MemoryStore},
     lease::{
         hash_executable, is_interpreter, render_argv, revoke_all, revoke_item, revoke_lease,
-        revoke_principal, verify, ArgSlot, HttpPurpose, Lease, LeaseError, LeasePurpose,
-        LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
+        revoke_principal, verify, ArgSlot, ExecLeaseInput, HttpPurpose, Lease, LeaseError,
+        LeasePurpose, LeaseStateStore, LeaseStoreError, Purpose, DEFAULT_TTL, MAX_TTL,
     },
 };
 use uuid::Uuid;
@@ -220,7 +220,13 @@ fn non_canonical_program_paths_are_refused() {
     let home = tempfile::tempdir().unwrap();
     let relative = home.path().join("../bin/foo");
     // When
-    let result = LeasePurpose::exec(relative, vec![], "TOKEN", false);
+    let input = ExecLeaseInput {
+        program_path: relative,
+        argv_template: vec![],
+        env_name: "TOKEN".to_owned(),
+        interpreter_approved: false,
+    };
+    let result = LeasePurpose::exec(input);
     // Then
     assert!(matches!(result, Err(LeaseError::NonCanonicalPath)));
 }

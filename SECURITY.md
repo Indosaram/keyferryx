@@ -60,10 +60,9 @@ Start the broker, then run:
 export KEYFERRYX_HOME="$HOME/.local/share/keyferryx/home"
 keyferryx audit verify
 keyferryx audit tail --n 20
-keyferryx audit stats --since 24h
 keyferryx audit verify --json
 ```
 
-A successful `verify` returns an object with `entries` and `files`. Failure exits non-zero and names the first bad sequence and reason, such as `HashMismatch`, `SignatureInvalid`, `SequenceGap`, or `PreviousHashMismatch`. Do not edit the files by hand. Preserve the whole chain if you are collecting evidence.
+A successful `verify` returns an object with `entries` and `files`. Failure exits non-zero and names the first bad sequence and reason, such as `HashMismatch`, `SignatureInvalid`, `SequenceGap`, or `PreviousHashMismatch`. Do not edit the files by hand. Preserve the whole chain if you are collecting evidence. The CLI also exposes `audit stats --since 24h`, but the broker does not implement the `audit.stats` handler at this commit; it currently returns `METHOD_NOT_AVAILABLE` and exit 4. It is scheduled for task 25.
 
 See [docs/threat-model.md](docs/threat-model.md) for attacker models and residual risks.

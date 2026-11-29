@@ -61,7 +61,7 @@ The owner list shows summaries. `list --agent` uses the agent socket. Neither pa
 ./target/release/keyferryx register demo-agent
 ```
 
-The response contains a `principal` and a `capability`. Registration creates an owner-side presence approval; at this commit the broker's `approvals.decide` path handles the decision but does not yet attach a principal to the resulting session. If `whoami` prints `anonymous`, use the test harness in `crates/keyferryx/tests/cli.rs` for a full capability exercise. After approval, export the capability:
+The response contains a `principal` and a `capability`. Registration creates an owner-side presence approval. After the owner approves, export the capability:
 
 ```sh
 export KEYFERRYX_SESSION_TOKEN='paste-the-printed-capability-here'
@@ -100,14 +100,14 @@ wait "$REQUEST_PID"; echo "request exit: $?"
 
 Expected request exit code: 3 for rejection. The agent receives no lease and no value. `approve <id>` would ask for OS presence before granting; use `--ttl 120` to shorten a grant and `--interpreter-ok` only for a deliberately approved interpreter target. The highlight of the demo is the rejection: an injected instruction cannot pass the broker's presence gate.
 
-If nobody decides within the broker timeout, the request exits 3 as well. A malformed `--purpose` exits 2. An agent that calls `reveal` exits 3 because the method is refused on the agent surface. An agent that supplies an invalid item id exits 2.
+If nobody decides within the broker timeout, the request exits 3 as well. A malformed `--purpose` exits 2. A raw agent-surface `reveal` call returns wire code `METHOD_NOT_AVAILABLE`, which `Error::from_code` maps to exit 4. The CLI `keyferryx reveal` command targets the owner socket and exits 3 when OS presence denies the reveal. An agent that supplies an invalid item id exits 2.
 
 ## 6. Pinned exec and single-header HTTP
 
 An agent with an approved exec lease can run:
 
 ```sh
-./target/release/keyferryx exec --item "$ITEM_ID" --env DEMO_SECRET --lease "$LEASE_TOKEN" --program /usr/bin/printenv DEMO_SECRET
+./target/release/keyferryx exec --item "$ITEM_ID" --env DEMO_SECRET --lease "$LEASE_TOKEN" --program /usr/bin/printenv -- DEMO_SECRET
 ```
 
 Program arguments go after `--` as trailing argv values. The full form is:
@@ -133,16 +133,15 @@ These commands need a lease purpose matching the program or host. The CLI `reque
 ```sh
 ./target/release/keyferryx audit verify --json
 ./target/release/keyferryx audit tail --n 5
-./target/release/keyferryx audit stats --since 24h
 ```
 
-`verify` exits 0 and returns `{"entries":N,"files":M}`. It exits 4 on a broken chain. `tail` shows the last events, including the rejected approval. `stats --since` accepts `s`, `m`, `h`, and `d` suffixes.
+`verify` exits 0 and returns `{"entries":N,"files":M}`. It exits 4 on a broken chain. `tail` shows the last events, including the rejected approval. The CLI also exposes `audit stats --since 24h` with `s`, `m`, `h`, and `d` suffixes, but the broker does not implement the `audit.stats` handler at this commit; the command currently returns `METHOD_NOT_AVAILABLE` and exit 4. It is scheduled for task 25.
 
 ## Exit codes
 
 | Code | Meaning | Example |
 | --- | --- | --- |
-| 0 | success | `init`, `list`, verified audit |
+| 0 | success | `list`, verified audit |
 | 2 | usage or bad request | unknown purpose, invalid item id, `--secret` flag |
 | 3 | denial, rejection, presence denied or timeout | rejected approval, failed presence |
 | 4 | input, keystore, presence unavailable, or other broker error | no OS presence helper, broken audit chain |

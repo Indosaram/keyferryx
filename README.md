@@ -55,7 +55,7 @@ printf '%s\n' 'example-only-value' | ./target/release/keyferryx add api_key --ti
 ./target/release/keyferryx audit verify
 ```
 
-To use `request`, `exec`, `http`, and `leases`, the agent needs a capability. Register one through the owner socket, then pass it in `KEYFERRYX_SESSION_TOKEN`. Approval requires an OS presence prompt on the owner side (Touch ID, Windows Hello, or polkit on Linux).
+To use `request`, `exec`, `http`, and `leases`, the agent needs a capability. `keyferryx register` sends `agent.register` on `agent.sock` and creates a pending owner approval. After the owner approves with an OS presence prompt (Touch ID, Windows Hello, or polkit on Linux), pass the returned capability in `KEYFERRYX_SESSION_TOKEN`.
 
 ```sh
 ./target/release/keyferryx register agent-demo       # prints a principal and capability

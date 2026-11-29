@@ -165,7 +165,7 @@ pub(crate) async fn execute(
         if let Some(text) = &current_body {
             request = request.body(text.clone());
         }
-        let mut response = match request.send().await {
+        let response = match request.send().await {
             Ok(response) => response,
             Err(error) => {
                 return Err(deny(
@@ -360,7 +360,7 @@ fn verified_lease(broker: &Broker, token: &str, principal: &str) -> Result<Lease
     verify_lease(
         token,
         now_secs(),
-        broker.config.machine_id(),
+        broker.config.bound_machine_id(),
         principal,
         &mut leases,
     )

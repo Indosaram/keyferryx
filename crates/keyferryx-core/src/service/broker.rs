@@ -172,7 +172,7 @@ impl BrokerConfig {
 
     /// Returns the machine id bound into leases.
     #[must_use]
-    pub(crate) fn machine_id(&self) -> &str {
+    pub(crate) fn bound_machine_id(&self) -> &str {
         &self.machine_id
     }
 

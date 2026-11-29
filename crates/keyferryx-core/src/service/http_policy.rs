@@ -75,7 +75,7 @@ pub(crate) fn validate_target(target: &Url, host_allow: &[String]) -> Result<(),
     }
 }
 
-fn is_loopback(host: Host<'_>) -> bool {
+fn is_loopback(host: Host) -> bool {
     match host {
         Host::Ipv4(address) => address.is_loopback(),
         Host::Ipv6(address) => address.is_loopback(),

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use keyferryx_core::identity::{DeviceId, FileStore};
-use keyferryx_core::import::{parse_import, ImportFormat};
+use keyferryx_core::import::{parse_import, ImportFormat, ImportReport};
 use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
 use keyferryx_core::store::{ItemKind, SecretString};
@@ -58,7 +58,7 @@ fn assert_secret(value: &SecretString, expected: &str) {
 
 #[test]
 fn bitwarden_plain_import_maps_login_note_and_card() {
-    let items = parse_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "")
+    let items = parse_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
         .expect("parse plain export");
     assert_eq!(items.len(), 3);
     let login = &items[0].item;
@@ -81,6 +81,7 @@ fn bitwarden_encrypted_import_roundtrips_the_fixture() {
         ImportFormat::Bitwarden,
         BITWARDEN_ENCRYPTED.as_bytes(),
         BITWARDEN_PASSWORD,
+        None,
     )
     .expect("parse encrypted export");
     assert_eq!(items.len(), 3);
@@ -96,6 +97,7 @@ fn bitwarden_encrypted_import_fails_on_wrong_password_or_tampered_mac() {
         ImportFormat::Bitwarden,
         BITWARDEN_ENCRYPTED.as_bytes(),
         "wrong-password",
+        None,
     );
     assert!(wrong.is_err(), "wrong password must fail");
     let tampered =
@@ -104,6 +106,7 @@ fn bitwarden_encrypted_import_fails_on_wrong_password_or_tampered_mac() {
         ImportFormat::Bitwarden,
         tampered.as_bytes(),
         BITWARDEN_PASSWORD,
+        None,
     );
     assert!(result.is_ok(), "metadata-only edits do not alter the MAC");
     let mut value: Value = serde_json::from_str(BITWARDEN_ENCRYPTED).expect("parse JSON");
@@ -114,6 +117,7 @@ fn bitwarden_encrypted_import_fails_on_wrong_password_or_tampered_mac() {
         ImportFormat::Bitwarden,
         serde_json::to_vec(&value).expect("serialize").as_slice(),
         BITWARDEN_PASSWORD,
+        None,
     );
     assert!(result.is_err(), "tampered ciphertext must fail MAC");
 }
@@ -134,8 +138,9 @@ fn kdbx_import_roundtrips_a_generated_database() {
             "Other".to_owned(),
         ),
     ];
-    let bytes = keyferryx_core::import::kdbx::build_kdbx_fixture(&entries).expect("build KDBX");
-    let items = parse_import(ImportFormat::Kdbx, &bytes, KDBX_PASSWORD).expect("parse KDBX");
+    let bytes =
+        keyferryx_core::import::kdbx::build_kdbx_fixture(&entries, None).expect("build KDBX");
+    let items = parse_import(ImportFormat::Kdbx, &bytes, KDBX_PASSWORD, None).expect("parse KDBX");
     assert_eq!(items.len(), 2);
     let first = items
         .iter()
@@ -145,19 +150,30 @@ fn kdbx_import_roundtrips_a_generated_database() {
     assert_secret(&first.item.secret, "kp-secret");
     assert!(first.item.tags.contains(&"Work".to_owned()));
     assert_eq!(first.item.origin.as_deref(), Some("https://example.test"));
-    let wrong = parse_import(ImportFormat::Kdbx, &bytes, "wrong-password");
+    let wrong = parse_import(ImportFormat::Kdbx, &bytes, "wrong-password", None);
     assert!(wrong.is_err(), "wrong KDBX password must fail");
 }
 
 #[tokio::test]
 async fn owner_import_preserves_items_and_denial_leaves_store_empty() {
     let harness = Harness::accepting();
-    let ids = harness
+    let report = harness
         .broker
-        .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "")
+        .owner_import(
+            ImportFormat::Bitwarden,
+            BITWARDEN_PLAIN.as_bytes(),
+            "",
+            None,
+        )
         .expect("owner import");
-    assert_eq!(ids.len(), 3);
-    for id in ids.iter().take(2) {
+    assert_eq!(report.imported, 3);
+    assert_eq!(report.skipped_duplicates, 0);
+    assert_eq!(report.ids.len(), 3);
+    assert!(report
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("delete")));
+    for id in report.ids.iter().take(2) {
         let secret = harness
             .broker
             .owner_reveal(id)
@@ -168,7 +184,7 @@ async fn owner_import_preserves_items_and_denial_leaves_store_empty() {
     assert!(
         denied
             .broker
-            .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "")
+            .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
             .is_err(),
         "presence denial blocks import"
     );
@@ -190,7 +206,14 @@ async fn import_method_is_owner_only_and_rejects_bad_requests() {
     let value = keyferryx_core::service::owner::dispatch_owner(&harness.broker, &envelope)
         .await
         .expect("owner dispatch");
+    assert_eq!(value["imported"], 3);
+    assert_eq!(value["skipped_duplicates"], 0);
     assert_eq!(value["ids"].as_array().expect("ids").len(), 3);
+    assert!(value["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .any(|warning| warning.as_str().is_some_and(|text| text.contains("delete"))));
     let line = serde_json::to_string(&envelope).expect("serialize envelope");
     let agent_reply = keyferryx_core::service::agent::handle_line(
         &harness.broker,

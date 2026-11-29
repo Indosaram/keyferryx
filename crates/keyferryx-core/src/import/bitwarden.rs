@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use base32::Alphabet;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, Mac as _};
 use pbkdf2::pbkdf2_hmac;
 use serde::Deserialize;
 use sha2::Sha256;
@@ -209,11 +209,13 @@ fn decrypt_payload(
     if expected.len() != 32 {
         return Err(ImportError::Decrypt("invalid MAC length".to_owned()));
     }
+    let expected_key = <[u8; 32]>::try_from(expected.as_slice())
+        .map_err(|_| ImportError::Decrypt("invalid MAC length".to_owned()))?;
     let mut verifier = Hmac::<Sha256>::new_from_slice(mac_key)
         .map_err(|error| ImportError::Decrypt(error.to_string()))?;
     verifier.update(format!("{header}|{ciphertext}").as_bytes());
-    let actual = verifier.finalize().into_bytes();
-    if actual.as_slice() != expected.as_slice() {
+    let verified = verifier.verify_slice(&expected_key).is_ok();
+    if !verified {
         return Err(ImportError::Decrypt("MAC verification failed".to_owned()));
     }
     let bytes = BASE64

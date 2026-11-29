@@ -11,6 +11,8 @@ allow = [
   "CC0-1.0",
   "CDLA-Permissive-2.0",
   "MPL-2.0",
+  # keepass 0.8 -> secstr 0.5.1
+  "Unlicense",
 ]
 confidence-threshold = 0.8
 

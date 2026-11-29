@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::{Event, VerifySummary};
 use crate::identity::DeviceId;
-use crate::import::{parse_import, ImportFormat};
+use crate::import::{parse_import, ImportFormat, ImportReport};
 use crate::lease::{
     is_interpreter, revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal,
     Purpose,
@@ -290,12 +290,40 @@ impl Broker {
         format: ImportFormat,
         data: &[u8],
         password: &str,
-    ) -> Result<Vec<ItemId>, BrokerError> {
+        keyfile: Option<&[u8]>,
+    ) -> Result<ImportReport, BrokerError> {
         let method = self.confirm_owner("import vault records")?;
-        let records = parse_import(format, data, password)?;
+        let records = parse_import(format, data, password, keyfile)?;
         let mut store = self.store()?;
         let mut ids = Vec::with_capacity(records.len());
+        let mut skipped_duplicates = 0;
+        let mut seen: Vec<(String, Option<String>, Option<String>)> = store
+            .list()?
+            .into_iter()
+            .map(|summary| {
+                let id = summary.id;
+                let item = store.get(&id)?.item;
+                Ok((
+                    item.title,
+                    item.username.map(|value| value.expose_secret().to_owned()),
+                    item.origin,
+                ))
+            })
+            .collect::<Result<_, BrokerError>>()?;
         for record in records {
+            let identity = (
+                record.item.title.clone(),
+                record
+                    .item
+                    .username
+                    .as_ref()
+                    .map(|value| value.expose_secret().to_owned()),
+                record.item.origin.clone(),
+            );
+            if seen.contains(&identity) {
+                skipped_duplicates += 1;
+                continue;
+            }
             store.add(&record.item)?;
             self.record(
                 Event::ItemAdded,
@@ -305,9 +333,15 @@ impl Broker {
                 Some("import".to_owned()),
                 Some(confirmation_method(method).to_owned()),
             )?;
+            seen.push(identity);
             ids.push(record.id);
         }
-        Ok(ids)
+        Ok(ImportReport {
+            imported: ids.len(),
+            skipped_duplicates,
+            ids,
+            warnings: vec![ImportReport::delete_export_warning()],
+        })
     }
 
     /// Applies a signed policy TOML after presence.
@@ -553,8 +587,31 @@ pub async fn dispatch_owner(
                 .get("password")
                 .and_then(Value::as_str)
                 .ok_or_else(|| BrokerError::BadRequest("password is required".into()))?;
-            let ids = broker.owner_import(format, &data, password)?;
-            Ok(json!({ "ids": ids }))
+            let keyfile = params
+                .get("keyfile_b64")
+                .map(|value| {
+                    value
+                        .as_str()
+                        .ok_or_else(|| BrokerError::BadRequest("keyfile_b64 must be a string".into()))
+                        .and_then(|encoded| {
+                            BASE64.decode(encoded).map_err(|error| {
+                                BrokerError::BadRequest(error.to_string())
+                            })
+                        })
+                })
+                .transpose()?;
+            let report = broker.owner_import(
+                format,
+                &data,
+                password,
+                keyfile.as_deref(),
+            )?;
+            Ok(json!({
+                "imported": report.imported,
+                "skipped_duplicates": report.skipped_duplicates,
+                "ids": report.ids,
+                "warnings": report.warnings,
+            }))
         }
         "policy.apply" => {
             let text = params

@@ -15,6 +15,26 @@ pub struct ImportedItem {
     pub item: Item,
 }
 
+/// Result of one owner import operation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImportReport {
+    /// Number of records persisted during this import.
+    pub imported: usize,
+    /// Number of records skipped because an identical live item exists.
+    pub skipped_duplicates: usize,
+    /// Identifiers of the persisted records, in import order.
+    pub ids: Vec<ItemId>,
+    /// Owner-facing guidance, including secure deletion of the source export.
+    pub warnings: Vec<String>,
+}
+
+impl ImportReport {
+    /// Warning returned with every import result.
+    pub fn delete_export_warning() -> String {
+        "Securely delete the source export file after verifying the imported items.".to_owned()
+    }
+}
+
 /// Failures while reading an external export.
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -63,9 +83,10 @@ pub fn parse_import(
     format: ImportFormat,
     data: &[u8],
     password: &str,
+    keyfile: Option<&[u8]>,
 ) -> Result<Vec<ImportedItem>, ImportError> {
     match format {
-        ImportFormat::Kdbx => kdbx::parse_kdbx(data, password),
+        ImportFormat::Kdbx => kdbx::parse_kdbx(data, password, keyfile),
         ImportFormat::Bitwarden => bitwarden::parse_bitwarden_json(data, password),
     }
 }

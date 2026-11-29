@@ -16,8 +16,18 @@ const KDBX_PASSWORD: &str = "kfx-kdbx-password";
 ///
 /// # Errors
 /// Returns an error for unsupported versions, wrong passwords or malformed XML.
-pub fn parse_kdbx(data: &[u8], password: &str) -> Result<Vec<ImportedItem>, ImportError> {
+pub fn parse_kdbx(
+    data: &[u8],
+    password: &str,
+    keyfile: Option<&[u8]>,
+) -> Result<Vec<ImportedItem>, ImportError> {
     let key = DatabaseKey::new().with_password(password);
+    let key = match keyfile {
+        Some(bytes) => key
+            .with_keyfile(&mut std::io::Cursor::new(bytes))
+            .map_err(|error| ImportError::Kdbx(error.to_string()))?,
+        None => key,
+    };
     let database =
         Database::parse(data, key).map_err(|error| ImportError::Kdbx(error.to_string()))?;
     let mut items = Vec::new();
@@ -33,6 +43,7 @@ pub fn parse_kdbx(data: &[u8], password: &str) -> Result<Vec<ImportedItem>, Impo
 /// Returns an error when the in-memory database cannot be serialized.
 pub fn build_kdbx_fixture(
     entries: &[(String, String, String, String)],
+    keyfile: Option<&[u8]>,
 ) -> Result<Vec<u8>, ImportError> {
     let config = keepass::config::DatabaseConfig {
         kdf_config: KdfConfig::Aes { rounds: 10 },
@@ -60,8 +71,15 @@ pub fn build_kdbx_fixture(
         database.root.add_child(group);
     }
     let mut bytes = Vec::new();
+    let key = DatabaseKey::new().with_password(KDBX_PASSWORD);
+    let key = match keyfile {
+        Some(keyfile_bytes) => key
+            .with_keyfile(&mut std::io::Cursor::new(keyfile_bytes))
+            .map_err(|error| ImportError::Kdbx(error.to_string()))?,
+        None => key,
+    };
     database
-        .save(&mut bytes, DatabaseKey::new().with_password(KDBX_PASSWORD))
+        .save(&mut bytes, key)
         .map_err(|error| ImportError::Kdbx(error.to_string()))?;
     Ok(bytes)
 }

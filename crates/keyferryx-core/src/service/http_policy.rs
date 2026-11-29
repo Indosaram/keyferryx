@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn prefix_is_prepended_once_inside_one_header() {
         let value = secret_header_value(Some("Bearer "), "token");
-        assert_eq!(value.expose_secret(), "Bearer token");
+        assert_eq!(value.as_str(), "Bearer token");
     }
 
     #[test]

@@ -1,0 +1,380 @@
+//! MCP stdio integration tests over the real JSON-RPC wire.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use keyferryx::mcp::{run_stdio, McpAgentClient};
+use keyferryx_core::identity::{DeviceId, FileStore};
+use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
+use keyferryx_core::service::owner::ItemInput;
+use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
+use keyferryx_core::store::{ItemId, ItemKind};
+use rmcp::handler::client::ClientHandler;
+use rmcp::model::{CallToolRequestParams, ClientConfig};
+use rmcp::{ClientServiceExt, ServiceExt};
+use serde_json::{json, Value};
+use tokio::io::{duplex, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::UnixStream;
+
+const CANARY: &str = "KFX-CANARY-7f3a9";
+const STEP: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug)]
+struct BrokerClient(Arc<Broker>);
+
+impl McpAgentClient for BrokerClient {
+    async fn call(&self, request: Envelope) -> Result<Reply, io::Error> {
+        let (reader, mut writer) = tokio::io::split(
+            UnixStream::connect(self.0.home().join("agent.sock"))
+                .await
+                .map_err(io::Error::other)?,
+        );
+        let mut reader = BufReader::new(reader);
+        let line = serde_json::to_string(&request).map_err(io::Error::other)?;
+        writer
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .map_err(io::Error::other)?;
+        writer.flush().await.map_err(io::Error::other)?;
+        let mut reply = String::new();
+        tokio::time::timeout(STEP, reader.read_line(&mut reply))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))?
+            .map_err(io::Error::other)?;
+        serde_json::from_str(&reply).map_err(io::Error::other)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct TestClient;
+
+impl ClientHandler for TestClient {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::default()
+    }
+}
+
+struct Harness {
+    home: Arc<tempfile::TempDir>,
+    broker: Arc<Broker>,
+    tasks: tokio::task::JoinSet<()>,
+}
+
+impl Harness {
+    async fn new() -> Self {
+        let home = Arc::new(tempfile::tempdir().expect("temp home"));
+        std::fs::create_dir_all(home.path()).expect("home directory");
+        let store = Arc::new(FileStore::new(home.path()).expect("file identity store"));
+        let config = BrokerConfig::new(
+            home.path().to_owned(),
+            DeviceId::new(),
+            store,
+        )
+        .approval_timeout(Duration::from_millis(200))
+        .presence_timeout(Duration::from_millis(200))
+        .machine_id("mcp-test".to_owned());
+        let presence = Arc::new(ScriptedPresence::new(vec![Ok(PresenceMethod::Scripted); 64]));
+        let broker = Broker::start(config, presence).expect("broker start");
+        let endpoints = keyferryx_core::service::default_endpoints(home.path()).expect("endpoints");
+        let listeners = keyferryx_core::service::start_all(Arc::clone(&broker), endpoints)
+            .await
+            .expect("listeners");
+        Self {
+            home,
+            broker,
+            tasks: listeners,
+        }
+    }
+
+    fn client(&self) -> BrokerClient {
+        BrokerClient(Arc::clone(&self.broker))
+    }
+
+    async fn add_item(&self, id: &str, deny: bool) -> ItemId {
+        let item_id = ItemId::try_from(id.to_owned()).expect("item id");
+        self.broker
+            .owner_item_add(&ItemInput {
+                id: Some(item_id.clone()),
+                kind: ItemKind::Login,
+                title: format!("item-{id}"),
+                username: None,
+                secret: CANARY.to_owned(),
+                origin: None,
+                tags: Vec::new(),
+            })
+            .expect("add canary item");
+        if deny {
+            let item = String::from(item_id.clone());
+            self.broker
+                .owner_policy_apply(&format!(
+                    r#"
+[[rule]]
+match = {{ principal = "agent:mcp:*", machine = "*", item = "{item}", purpose = "*" }}
+action = "deny"
+"#
+                ))
+                .expect("apply deny policy");
+        }
+        item_id
+    }
+
+    async fn shutdown(self) {
+        self.broker.shutdown().await.expect("broker shutdown");
+        timeout(self.tasks).await;
+    }
+}
+
+async fn timeout<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(STEP, future)
+        .await
+        .expect("operation within bound")
+}
+
+/// Real stdio JSON-RPC transcript from the compiled `keyferryx mcp` binary.
+#[tokio::test]
+async fn compiled_binary_answers_initialize_and_tools_list_over_stdio() {
+    // Given: compiled MCP binary with no broker running.
+    // When: initialize, notifications/initialized and tools/list are written to stdin.
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_keyferryx"))
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn keyferryx mcp");
+    let mut stdin = child.stdin.take().expect("stdin pipe");
+    let stdout = child.stdout.take().expect("stdout pipe");
+    let mut reader = BufReader::new(stdout);
+    let mut transcript = String::new();
+    let exchange = async {
+        stdin
+            .write_all(
+                br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+"#,
+            )
+            .await?;
+        read_frame(&mut reader, &mut transcript).await?;
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+            .await?;
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n")
+            .await?;
+        read_frame(&mut reader, &mut transcript).await
+    };
+    timeout(exchange).await.expect("stdio exchange");
+    child.kill().await.expect("stop child");
+    // Then: tools/list is valid JSON-RPC with exactly the seven agent tools.
+    assert!(transcript.contains("\"tools\""));
+    let list_line = transcript
+        .lines()
+        .find(|line| line.contains("\"tools\""))
+        .expect("tools/list response");
+    let list: Value = serde_json::from_str(list_line).expect("parse tools/list");
+    let tools = list["result"]["tools"].as_array().expect("tool array");
+    let mut names: Vec<String> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "browser_fill_login",
+            "exec_with_secret",
+            "http_request",
+            "lease_status",
+            "list_items",
+            "request_access",
+            "revoke_my_leases",
+        ]
+    );
+    for tool in tools {
+        let description = tool["description"].as_str().unwrap_or_default();
+        assert!(description.contains("never returns secret values"), "{description}");
+    }
+}
+
+async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    transcript: &mut String,
+) -> io::Result<()> {
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    transcript.push_str(&line);
+    Ok(())
+}
+
+async fn connect(client: Arc<dyn McpAgentClient>) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
+    let (server_io, client_io) = duplex(64 * 1024);
+    let client = timeout(TestClient.serve(client_io))
+        .await
+        .expect("client initialize");
+    tokio::spawn(async move {
+        let service = run_stdio(client).await.expect("MCP server start");
+        drop(service);
+    });
+    client
+}
+
+#[tokio::test]
+async fn tools_list_exposes_exactly_seven_agent_tools() {
+    // Given: an MCP server over a harmless injected client.
+    let client = connect(hello_client()).await;
+    // When: tools/list is requested.
+    let tools = timeout(client.peer().list_tools(None))
+        .await
+        .expect("tools/list")
+        .expect("tools/list result")
+        .tools;
+    // Then: no owner or value-returning tool is present.
+    let mut names: Vec<String> = tools
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "browser_fill_login",
+            "exec_with_secret",
+            "http_request",
+            "lease_status",
+            "list_items",
+            "request_access",
+            "revoke_my_leases",
+        ]
+    );
+    for tool in &tools {
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(description.contains("never returns secret values"), "{description}");
+    }
+    client.cancel().await.expect("client cancel");
+}
+
+#[tokio::test]
+async fn list_items_returns_metadata_without_canary() {
+    // Given: a live broker holding a canary secret.
+    let harness = Harness::new().await;
+    harness.add_item("11111111-1111-4111-8111-111111111111", false).await;
+    let client = connect(Arc::new(harness.client())).await;
+    // When: list_items is called through MCP.
+    let result = timeout(
+        client
+            .peer()
+            .call_tool(CallToolRequestParams::new("list_items")),
+    )
+    .await
+    .expect("call within bound")
+    .expect("list_items result");
+    // Then: the response carries summaries and zero canary occurrences.
+    let wire = serde_json::to_string(&result).expect("serialize response");
+    assert!(wire.contains("item-11111111-1111-4111-8111-111111111111"));
+    assert!(!wire.contains(CANARY));
+    client.cancel().await.expect("client cancel");
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn browser_fill_login_is_rejected_when_broker_lacks_capability() {
+    // Given: a standalone broker that does not advertise browserFill.
+    let harness = Harness::new().await;
+    let client = connect(Arc::new(harness.client())).await;
+    // When: browser_fill_login is called.
+    let result = timeout(
+        client.peer().call_tool(
+            CallToolRequestParams::new("browser_fill_login").with_arguments(
+                json!({"item": "11111111-1111-4111-8111-111111111111", "tab": "1"})
+                    .as_object()
+                    .expect("object")
+                    .clone(),
+            ),
+        ),
+    )
+    .await
+    .expect("call within bound")
+    .expect("tool result");
+    // Then: it is a tool error naming the Ferryx-only capability.
+    assert_eq!(result.is_error, Some(true));
+    let wire = serde_json::to_string(&result).expect("serialize response");
+    assert!(wire.contains("Unsupported outside Ferryx"));
+    client.cancel().await.expect("client cancel");
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn request_access_on_deny_item_reports_reason_without_canary() {
+    // Given: a broker holding a deny-policy item.
+    let harness = Harness::new().await;
+    let item = harness.add_item("22222222-2222-4222-8222-222222222222", true).await;
+    let client = connect(Arc::new(harness.client())).await;
+    // When: request_access is called for that item.
+    let result = timeout(
+        client.peer().call_tool(
+            CallToolRequestParams::new("request_access").with_arguments(
+                json!({
+                    "item": item.to_string(),
+                    "purpose": "browser_fill",
+                    "reason": "https://mail.example",
+                })
+                .as_object()
+                .expect("object")
+                .clone(),
+            ),
+        ),
+    )
+    .await
+    .expect("call within bound")
+    .expect("tool result");
+    // Then: a caller-visible error is returned and no secret leaks.
+    assert_eq!(result.is_error, Some(true));
+    let wire = serde_json::to_string(&result).expect("serialize response");
+    assert!(wire.to_lowercase().contains("denied"));
+    assert!(!wire.contains(CANARY));
+    client.cancel().await.expect("client cancel");
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn owner_tool_names_are_not_routable() {
+    // Given: a running MCP server.
+    let client = connect(hello_client()).await;
+    // When: owner tool names are called.
+    for name in ["reveal", "approvals_decide"] {
+        let result = client
+            .peer()
+            .call_tool(CallToolRequestParams::new(name))
+            .await;
+        // Then: the tool is not routable.
+        assert!(result.is_err(), "{name} should not be routable");
+    }
+    client.cancel().await.expect("client cancel");
+}
+
+mod fake {
+    use super::*;
+
+    #[derive(Clone, Debug)]
+    pub struct HelloClient;
+
+    impl McpAgentClient for HelloClient {
+        async fn call(&self, request: Envelope) -> Result<Reply, io::Error> {
+            let result = if request.method == "hello" {
+                json!({"principal": "agent:test", "capabilities": [], "version": "v1"})
+            } else {
+                json!({})
+            };
+            Ok(Reply {
+                id: request.id,
+                result: Some(result),
+                error: None,
+            })
+        }
+    }
+}
+
+fn hello_client() -> Arc<dyn McpAgentClient> {
+    Arc::new(fake::HelloClient)
+}

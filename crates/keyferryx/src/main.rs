@@ -11,6 +11,25 @@ fn main() -> ExitCode {
             println!("keyferryx {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        [command] if command == "mcp" => {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("keyferryx mcp runtime failed: {error}");
+                    return ExitCode::from(4);
+                }
+            };
+            match runtime.block_on(keyferryx::mcp::run_stdio()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("keyferryx mcp failed: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         [command, rest @ ..] if command == "presence-helper" => {
             let helper_args: Vec<&std::ffi::OsStr> = rest.iter().map(OsString::as_os_str).collect();
             return keyferryx::presence_helper::run(&helper_args);

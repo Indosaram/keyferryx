@@ -417,7 +417,11 @@ impl Broker {
         Ok(())
     }
 
-    pub(crate) fn principal_for_capability(&self, capability: &str) -> Result<String, BrokerError> {
+    /// Resolves a capability token to its bound principal.
+    ///
+    /// # Errors
+    /// Returns store, serialization or audit failures.
+    pub fn principal_for_capability(&self, capability: &str) -> Result<String, BrokerError> {
         let digest = hex::encode(Sha256::digest(capability.as_bytes()));
         Ok(self
             .capabilities()?

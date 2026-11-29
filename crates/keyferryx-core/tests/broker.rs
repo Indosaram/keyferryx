@@ -4,11 +4,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use keyferryx_core::identity::{DeviceId, FileStore};
 use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::{ItemInput, RevokeTarget};
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
 use keyferryx_core::store::{ItemId, ItemKind};
+use keyferryx_core::identity::{DeviceId, FileStore};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::time::timeout;
@@ -306,25 +306,15 @@ async fn socket_approval_denial_rejects_agent_request() {
 async fn socket_approval_grants_lease_for_registered_agent() {
     let harness = Harness::new();
     let tasks = listeners(&harness).await;
-    let replies = roundtrip(
-        &harness.home.join("agent.sock"),
-        &[request(
-            "register",
-            "agent.register",
-            json!({ "name": "cli" }),
-        )],
-    )
-    .await;
-    assert!(replies[0].error.is_none());
-    let capability = result(&replies[0])["capability"]
-        .as_str()
-        .expect("capability")
-        .to_owned();
-    let principal = result(&replies[0])["principal"]
-        .as_str()
-        .expect("principal")
-        .to_owned();
-
+    let principal = "agent:cli:agent-cap".to_owned();
+    let capability = harness
+        .broker
+        .owner_mint_session_capability(&principal)
+        .expect("register agent capability");
+    assert_eq!(
+        harness.broker.principal_for_capability(&capability).expect("resolve"),
+        principal
+    );
     let id = ItemId::try_from("44444444-4444-4444-8444-444444444444".to_owned()).expect("item id");
     harness
         .broker

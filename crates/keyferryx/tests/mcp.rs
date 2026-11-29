@@ -12,7 +12,6 @@ use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
-use rmcp::handler::client::ClientHandler;
 use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion};
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
@@ -71,15 +70,6 @@ impl McpAgentClient for BrokerClient {
                 .map_err(io::Error::other)?;
             serde_json::from_str(&reply).map_err(io::Error::other)
         })
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-struct TestClient;
-
-impl ClientHandler for TestClient {
-    fn get_info(&self) -> ClientConfig {
-        ClientConfig::default().with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 }
 
@@ -243,12 +233,16 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
 
 async fn connect(
     client: Arc<dyn McpAgentClient>,
-) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
+) -> rmcp::service::RunningService<rmcp::RoleClient, ClientConfig> {
     let (server_io, client_io) = duplex(64 * 1024);
     let mcp_client = client;
-    let client = timeout(TestClient.serve(client_io))
-        .await
-        .expect("client initialize");
+    let client = timeout(
+        ClientConfig::default()
+            .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+            .serve(client_io),
+    )
+    .await
+    .expect("client initialize");
     tokio::spawn(async move {
         serve_agent_client(mcp_client, server_io)
             .await

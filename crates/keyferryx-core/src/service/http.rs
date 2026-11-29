@@ -164,15 +164,18 @@ pub(crate) async fn execute(
         if let Some(text) = &current_body {
             request = request.body(text.clone());
         }
-        let mut response = request.send().await.map_err(|error| {
-            deny(
-                broker,
-                principal,
-                Some(item_id.clone()),
-                Some(lease.lease_id),
-                HttpError::Exchange(error.to_string()),
-            )?
-        })?;
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                return Err(deny(
+                    broker,
+                    principal,
+                    Some(item_id.clone()),
+                    Some(lease.lease_id),
+                    HttpError::Exchange(error.to_string()),
+                )?)
+            }
+        };
         if is_redirect(response.status()) {
             if hop == MAX_REDIRECTS {
                 return Err(deny(
@@ -189,15 +192,18 @@ pub(crate) async fn execute(
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned)
                 .ok_or_else(|| HttpError::Exchange("redirect has no Location".to_owned()))?;
-            let next = target.join(&location).map_err(|_| {
-                deny(
-                    broker,
-                    principal,
-                    Some(item_id.clone()),
-                    Some(lease.lease_id),
-                    HttpError::Exchange("redirect Location is invalid".into()),
-                )?
-            })?;
+            let next = match target.join(&location) {
+                Ok(url) => url,
+                Err(_) => {
+                    return Err(deny(
+                        broker,
+                        principal,
+                        Some(item_id.clone()),
+                        Some(lease.lease_id),
+                        HttpError::Exchange("redirect Location is invalid".into()),
+                    )?)
+                }
+            };
             check_target(broker, principal, &item_id, &lease, &next, &host_allow)?;
             if origin(&target) != origin(&next) {
                 send_secret = false;
@@ -244,16 +250,16 @@ fn check_target(
     target: &Url,
     host_allow: &[String],
 ) -> Result<(), BrokerError> {
-    let result = validate_target(target, host_allow).map_err(|error| {
-        deny(
+    if let Err(error) = validate_target(target, host_allow) {
+        return Err(deny(
             broker,
             principal,
             Some(item_id.clone()),
             Some(lease.lease_id),
             error,
-        )?
-    });
-    result
+        )?);
+    }
+    Ok(())
 }
 
 fn redirects_to_get(status: StatusCode, method: &reqwest::Method) -> bool {
@@ -280,17 +286,18 @@ async fn finish(
             HttpError::ResponseTooLarge,
         )?);
     }
-    let bytes = read_limited(&mut response, RESPONSE_LIMIT)
-        .await
-        .map_err(|error| {
-            deny(
+    let bytes = match read_limited(&mut response, RESPONSE_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return Err(deny(
                 broker,
                 principal,
                 Some(item_id.clone()),
                 Some(lease.lease_id),
                 error,
-            )?
-        })?;
+            )?)
+        }
+    };
     let status = response.status().as_u16();
     redact_headers(response.headers_mut(), secret, title);
     let headers = response

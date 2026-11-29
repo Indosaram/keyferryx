@@ -116,8 +116,6 @@ impl McpAgentClient for SocketAgentClient {
             #[cfg(not(unix))]
             let path = self.home.join("agent.port");
             let (reader, mut writer) = {
-                use tokio::io::AsyncWriteExt as _;
-
                 #[cfg(unix)]
                 let stream = tokio::net::UnixStream::connect(&path).await?;
                 #[cfg(not(unix))]

@@ -1,14 +1,16 @@
-omarchy: cores=12 load=7.95 freeRAM=10G/min=8G freeDisk=432G/min=15G builds=2 idle=0
+omarchy: cores=12 load=7.52 freeRAM=7G/min=8G freeDisk=432G/min=15G builds=2 idle=0
 omarchy2: cores=12 load=0.00 freeRAM=11G/min=8G freeDisk=91G/min=15G builds=0 idle=1
-nirvana-build: cores=16 load=1.00 freeRAM=27G/min=8G freeDisk=0G/min=15G builds=0 idle=0
-vultr-build: cores=6 load=0.08 freeRAM=14G/min=8G freeDisk=34G/min=15G builds=1 idle=0
-maho-win: cores=12 load=3.24 freeRAM=20G/min=8G freeDisk=12G/min=15G builds=0 idle=0
+nirvana-build: cores=16 load=1.06 freeRAM=27G/min=8G freeDisk=0G/min=15G builds=0 idle=0
+vultr-build: cores=6 load=0.02 freeRAM=14G/min=8G freeDisk=34G/min=15G builds=1 idle=0
+maho-win: cores=12 load=1.44 freeRAM=20G/min=8G freeDisk=12G/min=15G builds=0 idle=0
 instabox: cores=4 load=0.00 freeRAM=7G/min=4G freeDisk=2G/min=3G builds=0 idle=0
 salad: not a shell target (SaladCloud org; 46 of quota free) - listed for reference, never auto-picked
-maho-mac: cores=12 load=2.97 freeRAM=5G/min=4G freeDisk=21G/min=12G builds=0 idle=1
-build-remote: omarchy2 (ssh-unix) <- 'sh' '-c' 'export PATH="$HOME/.cargo/bin:$PATH"; export TMPDIR="$HOME/.cache/vtmp"; cd ~/code/keyferryx; git fetch -q origin; git checkout -q -f --detach c1addd9; export KEYFERRYX_ALLOW_FILE_IDENTITY=1; cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | grep -E "^(crates|error)" | head -50'
-crates/keyferryx-core/src/service/broker.rs:282:14: error[E0596]: cannot borrow `guard` as mutable, as it is not declared as mutable: cannot borrow as mutable
-crates/keyferryx-core/src/service/owner.rs:84:29: error[E0616]: field `presence_timeout` of struct `service::broker::BrokerConfig` is private: private field
-crates/keyferryx-core/src/service/server.rs:40:24: error[E0382]: borrow of moved value: `endpoint`: value borrowed here after move
-crates/keyferryx-core/src/service/owner.rs:396:57: error[E0616]: field `presence_timeout` of struct `service::broker::BrokerConfig` is private: private field
-error: could not compile `keyferryx-core` (lib) due to 4 previous errors
+maho-mac: cores=12 load=2.72 freeRAM=6G/min=4G freeDisk=21G/min=12G builds=0 idle=1
+build-remote: omarchy2 (ssh-unix) <- 'sh' '-c' 'export PATH="$HOME/.cargo/bin:$PATH"; export TMPDIR="$HOME/.cache/vtmp"; cd ~/code/keyferryx; git fetch -q origin; git checkout -q -f --detach c1dc597; export KEYFERRYX_ALLOW_FILE_IDENTITY=1; cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | grep -E "^(crates|error)" | head -40'
+crates/keyferryx-core/src/service/broker.rs:189:16: error: field `reason` is never read
+crates/keyferryx-core/src/service/agent.rs:229:24: error: useless conversion to the same type: `u64`
+crates/keyferryx-core/src/service/broker.rs:584:1: error: this `impl` can be derived
+crates/keyferryx-core/src/service/broker.rs:630:5: error: unnecessary closure used to substitute value for `Option::None`
+crates/keyferryx-core/src/service/owner.rs:197:35: error: use of `unwrap_or_else` to construct default value: help: try: `unwrap_or_default()`
+crates/keyferryx-core/src/service/broker.rs:334:33: error: hiding a lifetime that's elided elsewhere is confusing: the lifetime is elided here
+error: could not compile `keyferryx-core` (lib) due to 6 previous errors

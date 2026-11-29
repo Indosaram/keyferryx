@@ -213,7 +213,6 @@ async fn request_lease(
         item_id: item_id.clone(),
         principal: principal.as_str().to_owned(),
         purpose: purpose.clone(),
-        reason: reason.clone(),
         max_uses,
         ttl,
     };
@@ -226,7 +225,7 @@ async fn request_lease(
         },
         principal: principal.as_str().to_owned(),
         item_id: Some(context.item_id.clone()),
-        requested_ttl: u64::try_from(ttl.as_secs()).unwrap_or(u64::MAX),
+        requested_ttl: ttl.as_secs(),
         requested_uses: max_uses,
     };
     let outcome = match decision {

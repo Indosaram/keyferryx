@@ -194,7 +194,7 @@ impl Broker {
     /// Returns presence, store or audit failures.
     pub fn owner_item_add(&self, input: &ItemInput) -> Result<ItemId, BrokerError> {
         self.confirm_owner("add vault item")?;
-        let id = input.id.clone().unwrap_or_else(ItemId::new);
+        let id = input.id.clone().unwrap_or_default();
         let item = build_item(id.clone(), input);
         let mut store = self.store()?;
         store.add(&item)?;

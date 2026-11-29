@@ -186,7 +186,6 @@ pub(crate) struct LeaseContext {
     pub(crate) item_id: ItemId,
     pub(crate) principal: String,
     pub(crate) purpose: Purpose,
-    pub(crate) reason: String,
     pub(crate) max_uses: u32,
     pub(crate) ttl: Duration,
 }
@@ -336,7 +335,10 @@ impl Broker {
         RequestGuard(self)
     }
 
-    fn open_store<'a>(home: &Path, identity: &'a Identity) -> Result<Store<'a>, BrokerError> {
+    pub(crate) fn open_store<'a>(
+        home: &'a Path,
+        identity: &'a Identity,
+    ) -> Result<Store<'a>, BrokerError> {
         Ok(Store::open(home, identity, &[identity.recipient()])?)
     }
 
@@ -576,17 +578,10 @@ impl Drop for RequestGuard<'_> {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Default, serde::Deserialize, serde::Serialize)]
 pub struct CapabilityMap {
     #[serde(default)]
     pub entries: BTreeMap<String, String>,
-}
-impl Default for CapabilityMap {
-    fn default() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-        }
-    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -627,7 +622,7 @@ fn random_fill(bytes: &mut [u8]) -> Result<(), BrokerError> {
 }
 
 fn audit_rotation_bytes() -> std::num::NonZeroU64 {
-    std::num::NonZeroU64::new(1024 * 1024).unwrap_or_else(|| std::num::NonZeroU64::MIN)
+    std::num::NonZeroU64::new(1024 * 1024).unwrap_or(std::num::NonZeroU64::MIN)
 }
 
 pub(crate) fn confirmation_method(method: PresenceMethod) -> &'static str {

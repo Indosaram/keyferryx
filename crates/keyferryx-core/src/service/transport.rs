@@ -138,13 +138,9 @@ impl BoundEndpoint {
                 #[cfg(unix)]
                 BoundKind::Owner(listener) => Ok(Accepted::Owner(listener.accept().await?.0)),
                 #[cfg(not(unix))]
-                BoundKind::AgentTcp(listener) => {
-                    Ok(Accepted::AgentTcp(listener.accept().await?.0))
-                }
+                BoundKind::AgentTcp(listener) => Ok(Accepted::AgentTcp(listener.accept().await?.0)),
                 #[cfg(not(unix))]
-                BoundKind::OwnerTcp(listener) => {
-                    Ok(Accepted::OwnerTcp(listener.accept().await?.0))
-                }
+                BoundKind::OwnerTcp(listener) => Ok(Accepted::OwnerTcp(listener.accept().await?.0)),
             }
         })
     }

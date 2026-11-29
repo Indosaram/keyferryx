@@ -156,7 +156,7 @@ pub struct WriterLock;
 /// Exclusive single-writer ownership of `<home>/broker.lock`.
 #[derive(Debug)]
 pub struct WriterGuard {
-    _file: File,
+    file: File,
     home: PathBuf,
     epoch: u64,
 }
@@ -208,10 +208,16 @@ impl WriterLock {
         file.sync_all()?;
         fs::write(&epoch_path, format!("{epoch}\n"))?;
         Ok(WriterGuard {
-            _file: file,
+            file,
             home: home.to_path_buf(),
             epoch,
         })
+    }
+}
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
 

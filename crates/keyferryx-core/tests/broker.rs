@@ -58,7 +58,6 @@ impl Harness {
             broker,
         }
     }
-
 }
 
 impl Drop for Harness {
@@ -309,7 +308,11 @@ async fn socket_approval_grants_lease_for_registered_agent() {
     let tasks = listeners(&harness).await;
     let replies = roundtrip(
         &harness.home.join("agent.sock"),
-        &[request("register", "agent.register", json!({ "name": "cli" }))],
+        &[request(
+            "register",
+            "agent.register",
+            json!({ "name": "cli" }),
+        )],
     )
     .await;
     assert!(replies[0].error.is_none());
@@ -394,7 +397,10 @@ async fn unapproved_request_times_out_as_rejected() {
     )
     .await;
     assert_eq!(error_code(&replies[0]), "REJECTED");
-    assert_eq!(replies[0].error.as_ref().expect("error").timeout, Some(true));
+    assert_eq!(
+        replies[0].error.as_ref().expect("error").timeout,
+        Some(true)
+    );
     harness.broker.shutdown().await.expect("shutdown");
     timeout(STEP, keyferryx_core::service::stop_all(tasks))
         .await

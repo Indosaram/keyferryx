@@ -13,10 +13,15 @@ fn main() -> ExitCode {
         }
         [command, rest @ ..] if command == "presence-helper" => {
             let reason = OsString::from("--reason");
-            let mut helper_args = vec![reason];
-            for arg in rest {
-                if arg == "--reason" || arg == "--timeout" {
-                    helper_args.push(arg.clone());
+            let timeout = OsString::from("--timeout");
+            let mut helper_args = vec![reason, timeout];
+            let mut iter = rest.iter();
+            while let Some(flag) = iter.next() {
+                if flag == "--reason" || flag == "--timeout" {
+                    helper_args.push(flag.clone());
+                    if let Some(value) = iter.next() {
+                        helper_args.push(value.clone());
+                    }
                 }
             }
             let helper_args: Vec<&std::ffi::OsStr> = helper_args

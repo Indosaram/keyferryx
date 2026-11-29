@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use base32::Alphabet;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use hmac::Hmac;
+use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
 use serde::Deserialize;
 use sha2::Sha256;

@@ -38,9 +38,13 @@ pub fn build_kdbx_fixture(
     let mut database = Database::new();
     for (title, username, password, group_name) in entries {
         let mut root = database.root_mut();
+        if root.group_by_name_mut(group_name).is_none() {
+            let mut added = root.add_group();
+            added.name = group_name.to_owned();
+        }
         let mut group = root
             .group_by_name_mut(group_name)
-            .unwrap_or_else(|| root.add_group());
+            .expect("group was inserted above");
         let mut entry = group.add_entry();
         entry.set_unprotected(fields::TITLE, title);
         entry.set_unprotected(fields::USERNAME, username);

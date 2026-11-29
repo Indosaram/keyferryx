@@ -11,7 +11,7 @@ use reqwest::{Method, StatusCode};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use super::http::HttpError;
+use super::http_error::HttpError;
 
 /// Parses an agent-supplied method into the fixed supported set.
 ///
@@ -136,23 +136,6 @@ pub(crate) fn secret_header_value(prefix: Option<&str>, secret: &str) -> Zeroizi
 pub(crate) fn header_value(text: &Zeroizing<String>) -> Result<HeaderValue, HttpError> {
     HeaderValue::from_str(text.as_str())
         .map_err(|_| HttpError::InvalidRequest("lease header value is invalid".to_owned()))
-}
-
-/// Stable error code emitted on the agent wire.
-#[must_use]
-pub fn error_code(error: &HttpError) -> &'static str {
-    match error {
-        HttpError::InsecureScheme => "INSECURE_SCHEME",
-        HttpError::HostNotAllowed => "HOST_NOT_ALLOWED",
-        HttpError::ForbiddenHeaderOverride => "FORBIDDEN_HEADER_OVERRIDE",
-        HttpError::InvalidHeader => "INVALID_HEADER",
-        HttpError::TooManyRedirects => "TOO_MANY_REDIRECTS",
-        HttpError::ResponseTooLarge => "RESPONSE_TOO_LARGE",
-        HttpError::WrongPurpose => "WRONG_PURPOSE",
-        HttpError::InvalidLease => "LEASE_FAILED",
-        HttpError::InvalidRequest(_) => "BAD_REQUEST",
-        HttpError::Exchange(_) => "HTTP_FAILED",
-    }
 }
 
 /// Encodes the secret as URL-safe base64 without padding for lease decoding.

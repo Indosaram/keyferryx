@@ -4,8 +4,10 @@ pub mod agent;
 pub mod broker;
 pub mod exec;
 pub mod http;
+pub mod http_error;
 pub mod http_policy;
 pub mod http_redaction;
+pub mod http_response;
 pub mod identity_broker;
 pub mod owner;
 pub mod protocol;
@@ -43,7 +45,7 @@ pub fn error_code(error: &BrokerError) -> &'static str {
         BrokerError::Transport(_) => "TRANSPORT_FAILED",
         BrokerError::Json(_) => "BAD_REQUEST",
         BrokerError::Exec(error) => error.code(),
-        BrokerError::Http(error) => http::error_code(error),
+        BrokerError::Http(error) => http_error::error_code(error),
     }
 }
 

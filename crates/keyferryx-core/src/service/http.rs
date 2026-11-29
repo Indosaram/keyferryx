@@ -9,20 +9,19 @@ use std::sync::Arc;
 
 use reqwest::header::{HeaderName, LOCATION};
 use reqwest::{Client, StatusCode};
-use serde_json::{json, Value};
+use serde_json::Value;
 use url::Url;
-use uuid::Uuid;
 
-use crate::audit::Event;
 use crate::lease::{verify as verify_lease, Lease, LeaseStateStore, Purpose};
 use crate::store::ItemId;
 
 use super::broker::{now_secs, secret_from, Broker, BrokerError};
+use super::http_error::{deny, HttpError};
 use super::http_policy::{
     check_headers, decode_lease_payload, header_value, is_redirect, origin, parse_method,
     secret_header_value, validate_target,
 };
-use super::http_redaction::{redact, redact_headers};
+use super::http_response::finish;
 
 /// Maximum response body accepted from one HTTP request.
 pub const RESPONSE_LIMIT: usize = 10 * 1024 * 1024;
@@ -30,47 +29,11 @@ pub const RESPONSE_LIMIT: usize = 10 * 1024 * 1024;
 pub const MAX_REDIRECTS: usize = 5;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Refusals with stable, machine-readable codes.
-#[derive(Clone, Debug, thiserror::Error, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum HttpError {
-    /// The URL scheme is not allowed for this target.
-    #[error("insecure URL scheme")]
-    InsecureScheme,
-    /// The target host is not in the lease allowlist.
-    #[error("host is not allowed by the lease")]
-    HostNotAllowed,
-    /// The agent tried to set the broker-owned header.
-    #[error("the lease header cannot be set by the agent")]
-    ForbiddenHeaderOverride,
-    /// A header name or value contained a control byte.
-    #[error("invalid agent-supplied header")]
-    InvalidHeader,
-    /// The redirect chain exceeded the hop limit.
-    #[error("too many redirects")]
-    TooManyRedirects,
-    /// The response body exceeded the configured limit.
-    #[error("response body is too large")]
-    ResponseTooLarge,
-    /// The lease did not carry HTTP authority.
-    #[error("lease purpose is not http")]
-    WrongPurpose,
-    /// The lease token could not be decoded after verification.
-    #[error("lease token is malformed")]
-    InvalidLease,
-    /// A required request field was missing or invalid.
-    #[error("invalid http request: {0}")]
-    InvalidRequest(String),
-    /// The network exchange failed without exposing response data.
-    #[error("http exchange failed: {0}")]
-    Exchange(String),
-}
-
 /// Executes one `http_request` agent method.
 ///
 /// # Errors
 /// Returns a lease, validation, network or audit failure. Every refusal is
-/// appended to the audit chain as [`Event::LeaseDenied`].
+/// appended to the audit chain as [`crate::audit::Event::LeaseDenied`].
 pub(crate) async fn execute(
     broker: &Arc<Broker>,
     principal: &str,
@@ -269,91 +232,6 @@ fn redirects_to_get(status: StatusCode, method: &reqwest::Method) -> bool {
             && method == reqwest::Method::POST)
 }
 
-async fn finish(
-    broker: &Broker,
-    principal: &str,
-    item_id: &ItemId,
-    lease: &Lease,
-    mut response: reqwest::Response,
-    secret: &str,
-    title: &str,
-) -> Result<Value, BrokerError> {
-    if over_limit(&response) {
-        return Err(deny(
-            broker,
-            principal,
-            Some(item_id.clone()),
-            Some(lease.lease_id),
-            HttpError::ResponseTooLarge,
-        )?);
-    }
-    let bytes = match read_limited(&mut response, RESPONSE_LIMIT).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return Err(deny(
-                broker,
-                principal,
-                Some(item_id.clone()),
-                Some(lease.lease_id),
-                error,
-            )?)
-        }
-    };
-    let status = response.status().as_u16();
-    redact_headers(response.headers_mut(), secret, title);
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let body = redact(&String::from_utf8_lossy(&bytes), secret, title);
-    broker.record(
-        Event::LeaseUsed,
-        principal,
-        Some(item_id.clone()),
-        Some(lease.lease_id),
-        Some("http".to_owned()),
-        None,
-    )?;
-    Ok(json!({ "status": status, "headers": headers, "body": body }))
-}
-
-fn over_limit(response: &reqwest::Response) -> bool {
-    response
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|text| text.parse::<usize>().ok())
-        .is_some_and(|length| length > RESPONSE_LIMIT)
-}
-
-async fn read_limited(
-    response: &mut reqwest::Response,
-    limit: usize,
-) -> Result<Vec<u8>, HttpError> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| HttpError::Exchange(error.to_string()))?
-    {
-        let next = bytes
-            .len()
-            .checked_add(chunk.len())
-            .ok_or(HttpError::ResponseTooLarge)?;
-        if next > limit {
-            return Err(HttpError::ResponseTooLarge);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
 fn verified_lease(broker: &Broker, token: &str, principal: &str) -> Result<Lease, BrokerError> {
     let mut store = broker.store()?;
     let mut leases: LeaseStateStore<'_> = broker.lease_state(&store)?;
@@ -373,39 +251,4 @@ fn verified_lease(broker: &Broker, token: &str, principal: &str) -> Result<Lease
         .map_err(BrokerError::Http)?;
     let bytes = decode_lease_payload(payload).ok_or(HttpError::InvalidLease)?;
     postcard::from_bytes(&bytes).map_err(|_| BrokerError::Http(HttpError::InvalidLease))
-}
-
-fn deny(
-    broker: &Broker,
-    principal: &str,
-    item_id: Option<ItemId>,
-    lease_id: Option<Uuid>,
-    error: HttpError,
-) -> Result<BrokerError, BrokerError> {
-    broker.record(
-        Event::LeaseDenied,
-        principal,
-        item_id,
-        lease_id,
-        Some("http".to_owned()),
-        None,
-    )?;
-    Ok(BrokerError::Http(error))
-}
-
-/// Stable error code emitted on the agent wire.
-#[must_use]
-pub fn error_code(error: &HttpError) -> &'static str {
-    match error {
-        HttpError::InsecureScheme => "INSECURE_SCHEME",
-        HttpError::HostNotAllowed => "HOST_NOT_ALLOWED",
-        HttpError::ForbiddenHeaderOverride => "FORBIDDEN_HEADER_OVERRIDE",
-        HttpError::InvalidHeader => "INVALID_HEADER",
-        HttpError::TooManyRedirects => "TOO_MANY_REDIRECTS",
-        HttpError::ResponseTooLarge => "RESPONSE_TOO_LARGE",
-        HttpError::WrongPurpose => "WRONG_PURPOSE",
-        HttpError::InvalidLease => "LEASE_FAILED",
-        HttpError::InvalidRequest(_) => "BAD_REQUEST",
-        HttpError::Exchange(_) => "HTTP_FAILED",
-    }
 }

@@ -66,7 +66,7 @@ fn valid_header(name: &str, value: &str) -> bool {
 pub(crate) fn validate_target(target: &Url, host_allow: &[String]) -> Result<(), HttpError> {
     match target.scheme() {
         "https" => {}
-        "http" if target.host().is_some_and(is_loopback) => {}
+        "http" if target.host().is_some_and(|host| is_loopback(&host)) => {}
         _ => return Err(HttpError::InsecureScheme),
     }
     match target.host_str() {
@@ -75,7 +75,7 @@ pub(crate) fn validate_target(target: &Url, host_allow: &[String]) -> Result<(),
     }
 }
 
-fn is_loopback(host: Host) -> bool {
+fn is_loopback(host: &Host) -> bool {
     match host {
         Host::Ipv4(address) => address.is_loopback(),
         Host::Ipv6(address) => address.is_loopback(),

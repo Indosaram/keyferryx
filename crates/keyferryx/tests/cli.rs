@@ -135,17 +135,17 @@ async fn client_calls_only_the_selected_surface() {
 
 #[test]
 fn mcp_is_a_stub_with_exit_four() {
-    // Given
+    // Given: the compiled binary with closed stdio.
     let temp = TempDir::new().expect("private empty home");
     let mut command = Command::cargo_bin("keyferryx").expect("cli binary");
     command.env("KEYFERRYX_HOME", temp.path());
     command.env("HOME", temp.path());
-    // When
+    // When: mcp starts without an initialize handshake.
     let assert = command.arg("mcp").timeout(STEP).assert();
-    // Then
+    // Then: it fails cleanly on the missing handshake.
     assert
-        .code(4)
-        .stderr(predicate::str::contains("not yet wired"));
+        .failure()
+        .stderr(predicate::str::contains("keyferryx mcp failed"));
 }
 
 #[test]

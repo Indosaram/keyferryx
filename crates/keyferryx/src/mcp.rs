@@ -21,8 +21,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// Timeout for one broker request.
-pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Timeout for one broker request. Must exceed the broker's approval window so
+/// an Ask-path request can wait for the owner's full decision time.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
 
 /// Agent-surface transport used by the MCP server.
 ///
@@ -80,6 +81,28 @@ impl SocketAgentClient {
             transport_token,
         }
     }
+
+    async fn roundtrip<R, W>(
+        reader: &mut tokio::io::BufReader<R>,
+        writer: &mut W,
+        request: Envelope,
+    ) -> Result<Reply, io::Error>
+    where
+        R: tokio::io::AsyncRead + Unpin,
+        W: tokio::io::AsyncWrite + Unpin,
+    {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+        let line = serde_json::to_string(&request).map_err(io::Error::other)?;
+        writer.write_all(line.as_bytes()).await?;
+        writer.write_all(b"\n").await?;
+        writer.flush().await?;
+        let mut response = String::new();
+        tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut response))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))??;
+        serde_json::from_str(&response).map_err(io::Error::other)
+    }
 }
 
 impl McpAgentClient for SocketAgentClient {
@@ -88,93 +111,51 @@ impl McpAgentClient for SocketAgentClient {
         mut request: Envelope,
     ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
         Box::pin(async move {
-            if request.method == "hello" {
-                if let Some(capability) = &self.capability {
-                    request.params["capability"] = json!(capability);
-                }
+            #[cfg(unix)]
+            let path = self.home.join("agent.sock");
+            #[cfg(not(unix))]
+            let path = self.home.join("agent.port");
+            let (reader, mut writer) = {
+                use tokio::io::AsyncWriteExt as _;
+
+                #[cfg(unix)]
+                let stream = tokio::net::UnixStream::connect(&path).await?;
                 #[cfg(not(unix))]
+                let stream = {
+                    let port = tokio::fs::read_to_string(&path).await?;
+                    let port: u16 = port.trim().parse().map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "invalid agent port file")
+                    })?;
+                    tokio::net::TcpStream::connect(("127.0.0.1", port)).await?
+                };
+                tokio::io::split(stream)
+            };
+            let mut reader = tokio::io::BufReader::new(reader);
+
+            if request.method != "hello" {
+                let mut hello = Envelope {
+                    id: format!("{}-hello", request.id),
+                    method: "hello".to_owned(),
+                    params: json!({}),
+                };
+                if let Some(capability) = &self.capability {
+                    hello.params["capability"] = json!(capability);
+                }
+                if let Some(token) = &self.transport_token {
+                    hello.params["transport_token"] = json!(token);
+                }
+                let greeting = Self::roundtrip(&mut reader, &mut writer, hello).await?;
+                if greeting.error.is_some() {
+                    return Err(io::Error::other("broker hello failed"));
+                }
+            } else if let Some(capability) = &self.capability {
+                request.params["capability"] = json!(capability);
                 if let Some(token) = &self.transport_token {
                     request.params["transport_token"] = json!(token);
                 }
             }
-            let line = serde_json::to_string(&request).map_err(io::Error::other)?;
-            #[cfg(unix)]
-            let reply: Reply = {
-                use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-                let _ = &self.transport_token;
-                let path = self.home.join("agent.sock");
-                let stream = tokio::net::UnixStream::connect(&path).await?;
-                let (reader, mut writer) = tokio::io::split(stream);
-                let mut reader = BufReader::new(reader);
-                writer.write_all(line.as_bytes()).await?;
-                writer.write_all(b"\n").await?;
-                writer.flush().await?;
-                let mut response = String::new();
-                tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut response))
-                    .await
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout")
-                    })??;
-                serde_json::from_str(&response).map_err(io::Error::other)?
-            };
-            #[cfg(not(unix))]
-            let reply: Reply = {
-                use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-
-                let token = self.transport_token.as_deref().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "KEYFERRYX_AGENT_TRANSPORT_TOKEN is required on non-Unix hosts",
-                    )
-                })?;
-                let port_path = self.home.join("agent.port");
-                let port = tokio::fs::read_to_string(&port_path).await?;
-                let port: u16 = port.trim().parse().map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "invalid agent port file")
-                })?;
-                let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
-                let (reader, mut writer) = tokio::io::split(stream);
-                let mut reader = BufReader::new(reader);
-                if request.method != "hello" {
-                    let hello = Envelope {
-                        id: format!("{}-hello", request.id),
-                        method: "hello".to_owned(),
-                        params: json!({ "transport_token": token }),
-                    };
-                    writer
-                        .write_all(
-                            serde_json::to_string(&hello)
-                                .map_err(io::Error::other)?
-                                .as_bytes(),
-                        )
-                        .await?;
-                    writer.write_all(b"\n").await?;
-                    writer.flush().await?;
-                    let mut greeting = String::new();
-                    tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut greeting))
-                        .await
-                        .map_err(|_| {
-                            io::Error::new(io::ErrorKind::TimedOut, "broker hello timeout")
-                        })??;
-                    let greeting: Reply =
-                        serde_json::from_str(&greeting).map_err(io::Error::other)?;
-                    if greeting.error.is_some() {
-                        return Err(io::Error::other("broker hello failed"));
-                    }
-                }
-                writer.write_all(line.as_bytes()).await?;
-                writer.write_all(b"\n").await?;
-                writer.flush().await?;
-                let mut response = String::new();
-                tokio::time::timeout(REQUEST_TIMEOUT, reader.read_line(&mut response))
-                    .await
-                    .map_err(|_| {
-                        io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout")
-                    })??;
-                serde_json::from_str(&response).map_err(io::Error::other)?
-            };
-            Ok(reply)
+            Self::roundtrip(&mut reader, &mut writer, request).await
         })
     }
 }

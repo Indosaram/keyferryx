@@ -6,9 +6,10 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use keyferryx::mcp::{serve_agent_client, McpAgentClient};
+use keyferryx::mcp::{serve_agent_client, McpAgentClient, SocketAgentClient};
 use keyferryx_core::identity::{DeviceId, IdentityError, IdentityStore, MemoryStore, Secret};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
+use keyferryx_core::service::broker::DEFAULT_APPROVAL_TIMEOUT;
 use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
@@ -122,6 +123,14 @@ impl Harness {
 
     fn client(&self) -> BrokerClient {
         BrokerClient::new(Arc::clone(&self.broker))
+    }
+
+    fn home_path(&self) -> std::path::PathBuf {
+        self._home.path().to_owned()
+    }
+
+    fn audit_tail(&self, count: usize) -> Vec<String> {
+        self.broker.owner_audit_tail(count).expect("audit tail")
     }
 
     async fn add_item(&self, id: &str, deny: bool) -> ItemId {
@@ -384,6 +393,93 @@ async fn request_access_on_deny_item_reports_reason_without_canary() {
     let wire = serde_json::to_string(&result).expect("serialize response");
     assert!(wire.to_lowercase().contains("denied"));
     assert!(!wire.contains(CANARY));
+    client.cancel().await.expect("client cancel");
+    harness.shutdown().await;
+}
+
+#[test]
+fn socket_request_timeout_outlives_broker_approval_window() {
+    // Given: the broker's default owner-approval window.
+    // When: compared with the socket client's per-request read timeout.
+    // Then: an Ask-path call can wait for the whole window without a client timeout.
+    assert!(keyferryx::mcp::REQUEST_TIMEOUT > DEFAULT_APPROVAL_TIMEOUT);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn socket_agent_client_keeps_authenticated_principal_across_calls() {
+    // Given: a real broker whose policy allows only the Ferryx session principal.
+    let principal = "ferryx:ws1:sess1";
+    let harness = Harness::new().await;
+    let item = harness.add_item("33333333-3333-4333-8333-333333333333", false).await;
+    harness
+        .broker
+        .owner_policy_apply(&format!(
+            r#"
+[[rule]]
+match = {{ principal = "{principal}", machine = "*", item = "{item}", purpose = "browser_fill" }}
+action = "allow"
+"#
+        ))
+        .expect("apply allow policy");
+    let capability = harness
+        .broker
+        .owner_mint_session_capability(principal)
+        .expect("mint session capability");
+    let client = SocketAgentClient::new(harness.home_path(), Some(capability), None);
+    let client = connect(Arc::new(client)).await;
+
+    // When: request_access runs through the real SocketAgentClient.
+    let access = timeout(
+        client.peer().call_tool(
+            CallToolRequestParams::new("request_access").with_arguments(
+                json!({
+                    "item": item.to_string(),
+                    "purpose": "browser_fill",
+                    "reason": "https://mail.example",
+                })
+                .as_object()
+                .expect("object")
+                .clone(),
+            ),
+        ),
+    )
+    .await
+    .expect("request_access within bound");
+    assert_eq!(access.is_error, None, "{access:?}");
+    let access_wire = serde_json::to_string(&access).expect("serialize access reply");
+    let lease_id = serde_json::from_str::<Value>(&access_wire)
+        .expect("parse access reply")
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|result| result.get("lease_id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .expect("lease id in access reply");
+
+    // Then: lease_status on that lease succeeds only for the authenticated principal.
+    let status = timeout(
+        client.peer().call_tool(
+            CallToolRequestParams::new("lease_status").with_arguments(
+                json!({ "lease_id": &lease_id })
+                .as_object()
+                .expect("object")
+                .clone(),
+            ),
+        ),
+    )
+    .await
+    .expect("lease_status within bound");
+    assert_eq!(status.is_error, None, "{status:?}");
+    let audit = harness.audit_tail(50);
+    assert!(
+        audit.iter().any(|line| line.contains(principal)),
+        "audit must name the authenticated principal: {audit:?}"
+    );
+    assert!(
+        !audit.iter().any(|line| line.contains("\"principal\":\"anonymous\"")),
+        "no audit entry may degrade the caller to anonymous: {audit:?}"
+    );
     client.cancel().await.expect("client cancel");
     harness.shutdown().await;
 }

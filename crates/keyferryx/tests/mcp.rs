@@ -64,7 +64,7 @@ impl McpAgentClient for BrokerClient {
     ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
         Box::pin(async move {
             let (reader, mut writer) = tokio::io::split(
-                UnixStream::connect(self.0.home().join("agent.sock"))
+                UnixStream::connect(self.broker.home().join("agent.sock"))
                     .await
                     .map_err(io::Error::other)?,
             );

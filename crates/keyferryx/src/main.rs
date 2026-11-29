@@ -12,22 +12,8 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         [command, rest @ ..] if command == "presence-helper" => {
-            let reason = OsString::from("--reason");
-            let timeout = OsString::from("--timeout");
-            let mut helper_args = vec![reason, timeout];
-            let mut iter = rest.iter();
-            while let Some(flag) = iter.next() {
-                if flag == "--reason" || flag == "--timeout" {
-                    helper_args.push(flag.clone());
-                    if let Some(value) = iter.next() {
-                        helper_args.push(value.clone());
-                    }
-                }
-            }
-            let helper_args: Vec<&std::ffi::OsStr> = helper_args
-                .iter()
-                .map(OsString::as_os_str)
-                .collect();
+            let helper_args: Vec<&std::ffi::OsStr> =
+                rest.iter().map(OsString::as_os_str).collect();
             return keyferryx::presence_helper::run(&helper_args);
         }
         _ => {}

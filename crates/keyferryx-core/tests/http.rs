@@ -8,7 +8,7 @@ use keyferryx_core::identity::{DeviceId, FileStore};
 use keyferryx_core::presence::{PresenceError, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{
-    default_endpoints, start_all, stop_all, Broker, BrokerConfig, Envelope, Principal, Reply,
+    default_endpoints, start_all, stop_all, Broker, BrokerConfig, Envelope, Principal,
 };
 use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::{json, Value};
@@ -39,7 +39,6 @@ struct Harness {
     home: PathBuf,
     broker: Arc<Broker>,
     principal: Principal,
-    capability: String,
     tasks: JoinSet<()>,
 }
 
@@ -61,7 +60,7 @@ impl Harness {
             .expect("register agent capability");
         let principal = Principal::Agent {
             name: PRINCIPAL.to_owned(),
-            capability: capability.clone(),
+            capability,
         };
         let endpoints = default_endpoints(&home).expect("endpoints");
         let tasks = start_all(Arc::clone(&broker), endpoints)
@@ -71,7 +70,6 @@ impl Harness {
             home,
             broker,
             principal,
-            capability,
             tasks,
         }
     }
@@ -161,7 +159,7 @@ impl Harness {
         .expect("http within bound")
     }
 
-    async fn shutdown(mut self) {
+    async fn shutdown(self) {
         self.broker.shutdown().await.expect("shutdown");
         timeout(STEP, stop_all(self.tasks))
             .await

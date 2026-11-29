@@ -131,6 +131,17 @@ fn result(reply: &keyferryx_core::service::Reply) -> &Value {
     reply.result.as_ref().expect("expected result reply")
 }
 
+async fn listeners(harness: &Harness) -> tokio::task::JoinSet<()> {
+    let endpoints = keyferryx_core::service::default_endpoints(&harness.home).expect("endpoints");
+    timeout(
+        STEP,
+        keyferryx_core::service::start_all(Arc::clone(&harness.broker), endpoints),
+    )
+    .await
+    .expect("start within bound")
+    .expect("start listeners")
+}
+
 #[tokio::test]
 async fn real_sockets_start_and_stop_cleanly() {
     let harness = Harness::new();
@@ -154,6 +165,7 @@ async fn real_sockets_start_and_stop_cleanly() {
 #[tokio::test]
 async fn agent_surface_hides_owner_methods_and_secrets() {
     let harness = Harness::new();
+    let tasks = listeners(&harness).await;
     let added = keyferryx_core::service::owner::dispatch_owner(
         &harness.broker,
         &Envelope {
@@ -184,6 +196,10 @@ async fn agent_surface_hides_owner_methods_and_secrets() {
     assert!(!text.contains("hunter2"));
     assert!(text.contains(&id));
     assert_eq!(error_code(&replies[2]), "METHOD_NOT_AVAILABLE");
+    harness.broker.shutdown().await.expect("shutdown");
+    timeout(STEP, keyferryx_core::service::stop_all(tasks))
+        .await
+        .expect("listener tasks stop within bound");
     for method in [
         "approvals.list",
         "reveal",
@@ -290,6 +306,7 @@ async fn socket_approval_denial_rejects_agent_request() {
 #[tokio::test]
 async fn socket_approval_grants_lease_for_registered_agent() {
     let harness = Harness::new();
+    let tasks = listeners(&harness).await;
     let replies = roundtrip(
         &harness.home.join("agent.sock"),
         &[request("register", "agent.register", json!({ "name": "cli" }))],
@@ -318,10 +335,6 @@ async fn socket_approval_grants_lease_for_registered_agent() {
             tags: vec!["agent".to_owned()],
         })
         .expect("add item");
-    let endpoints = keyferryx_core::service::default_endpoints(&harness.home).expect("endpoints");
-    let tasks = keyferryx_core::service::start_all(Arc::clone(&harness.broker), endpoints)
-        .await
-        .expect("start listeners");
     let replies = roundtrip(
         &harness.home.join("agent.sock"),
         &[

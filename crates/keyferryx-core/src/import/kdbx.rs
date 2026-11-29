@@ -34,8 +34,10 @@ pub fn parse_kdbx(data: &[u8], password: &str) -> Result<Vec<ImportedItem>, Impo
 pub fn build_kdbx_fixture(
     entries: &[(String, String, String, String)],
 ) -> Result<Vec<u8>, ImportError> {
-    let mut config = keepass::config::DatabaseConfig::default();
-    config.kdf_config = KdfConfig::Aes { rounds: 10 };
+    let config = keepass::config::DatabaseConfig {
+        kdf_config: KdfConfig::Aes { rounds: 10 },
+        ..keepass::config::DatabaseConfig::default()
+    };
     let mut database = Database::new(config);
     for (title, username, password, group_name) in entries {
         let mut group = keepass::db::Group::new(group_name);

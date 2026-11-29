@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::audit::Event;
 use crate::lease::{verify as verify_lease, Lease, LeaseStateStore, Purpose};
-use crate::store::{ItemId, StoredItem};
+use crate::store::ItemId;
 
 use super::broker::{now_secs, secret_from, Broker, BrokerError};
 use super::http_policy::{
@@ -109,7 +109,11 @@ pub(crate) async fn execute(
             host_allow,
             header_name,
             scheme_prefix,
-        } => (host_allow.clone(), header_name.clone(), scheme_prefix.clone()),
+        } => (
+            host_allow.clone(),
+            header_name.clone(),
+            scheme_prefix.clone(),
+        ),
         _ => {
             return Err(deny(
                 broker,
@@ -120,15 +124,15 @@ pub(crate) async fn execute(
             )?)
         }
     };
-    check_headers(&headers, &header_name).map_err(|error| {
-        deny(
+    if let Err(error) = check_headers(&headers, &header_name) {
+        return Err(deny(
             broker,
             principal,
             Some(item_id.clone()),
             Some(lease.lease_id),
             error,
-        )
-    })??;
+        )?);
+    }
     check_target(broker, principal, &item_id, &lease, &target, &host_allow)?;
 
     let stored = broker.store()?.get(&item_id)?;
@@ -149,10 +153,11 @@ pub(crate) async fn execute(
             request = request.header(name, value);
         }
         if send_secret {
-            let value = secret_header_value(scheme_prefix.as_deref(), secret.expose_secret());
+            let value = secret_header_value(scheme_prefix.as_deref(), secret.as_str());
             request = request.header(
-                HeaderName::try_from(header_name.as_str())
-                    .map_err(|_| HttpError::InvalidRequest("lease header name is invalid".into()))?,
+                HeaderName::try_from(header_name.as_str()).map_err(|_| {
+                    HttpError::InvalidRequest("lease header name is invalid".into())
+                })?,
                 header_value(&value)?,
             );
         }
@@ -166,8 +171,8 @@ pub(crate) async fn execute(
                 Some(item_id.clone()),
                 Some(lease.lease_id),
                 HttpError::Exchange(error.to_string()),
-            )
-        })??;
+            )?
+        })?;
         if is_redirect(response.status()) {
             if hop == MAX_REDIRECTS {
                 return Err(deny(
@@ -191,8 +196,8 @@ pub(crate) async fn execute(
                     Some(item_id.clone()),
                     Some(lease.lease_id),
                     HttpError::Exchange("redirect Location is invalid".into()),
-                )
-            })??;
+                )?
+            })?;
             check_target(broker, principal, &item_id, &lease, &next, &host_allow)?;
             if origin(&target) != origin(&next) {
                 send_secret = false;
@@ -211,7 +216,7 @@ pub(crate) async fn execute(
             &lease,
             response,
             secret.as_str(),
-            &stored,
+            &stored.item.title,
         )
         .await;
     }
@@ -239,15 +244,16 @@ fn check_target(
     target: &Url,
     host_allow: &[String],
 ) -> Result<(), BrokerError> {
-    validate_target(target, host_allow).map_err(|error| {
+    let result = validate_target(target, host_allow).map_err(|error| {
         deny(
             broker,
             principal,
             Some(item_id.clone()),
             Some(lease.lease_id),
             error,
-        )
-    })?
+        )?
+    });
+    result
 }
 
 fn redirects_to_get(status: StatusCode, method: &reqwest::Method) -> bool {
@@ -263,7 +269,7 @@ async fn finish(
     lease: &Lease,
     mut response: reqwest::Response,
     secret: &str,
-    stored: &StoredItem,
+    title: &str,
 ) -> Result<Value, BrokerError> {
     if over_limit(&response) {
         return Err(deny(
@@ -283,10 +289,10 @@ async fn finish(
                 Some(item_id.clone()),
                 Some(lease.lease_id),
                 error,
-            )
-        })??;
+            )?
+        })?;
     let status = response.status().as_u16();
-    redact_headers(response.headers_mut(), secret, &stored.item.title);
+    redact_headers(response.headers_mut(), secret, title);
     let headers = response
         .headers()
         .iter()
@@ -297,7 +303,7 @@ async fn finish(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let body = redact(&String::from_utf8_lossy(&bytes), secret, &stored.item.title);
+    let body = redact(&String::from_utf8_lossy(&bytes), secret, title);
     broker.record(
         Event::LeaseUsed,
         principal,
@@ -346,7 +352,7 @@ fn verified_lease(broker: &Broker, token: &str, principal: &str) -> Result<Lease
     verify_lease(
         token,
         now_secs(),
-        &broker.config.machine_id,
+        broker.config.machine_id(),
         principal,
         &mut leases,
     )
@@ -371,8 +377,8 @@ fn deny(
     broker.record(
         Event::LeaseDenied,
         principal,
-        item_id.map(String::from),
-        lease_id.map(|id| id.to_string()),
+        item_id,
+        lease_id,
         Some("http".to_owned()),
         None,
     )?;

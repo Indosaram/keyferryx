@@ -73,7 +73,7 @@ pub(crate) fn validate_target(target: &Url, host_allow: &[String]) -> Result<(),
     }
 }
 
-fn is_loopback(host: Host<'_>) -> bool {
+fn is_loopback(host: Host) -> bool {
     match host {
         Host::Ipv4(address) => address.is_loopback(),
         Host::Ipv6(address) => address.is_loopback(),
@@ -132,7 +132,7 @@ pub(crate) fn secret_header_value(prefix: Option<&str>, secret: &str) -> Zeroizi
 /// # Errors
 /// Returns [`HttpError::InvalidRequest`] when the lease prefix produces invalid bytes.
 pub(crate) fn header_value(text: &Zeroizing<String>) -> Result<HeaderValue, HttpError> {
-    HeaderValue::from_str(text.expose_secret())
+    HeaderValue::from_str(text.as_str())
         .map_err(|_| HttpError::InvalidRequest("lease header value is invalid".to_owned()))
 }
 

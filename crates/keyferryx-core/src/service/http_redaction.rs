@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use base64::Engine as _;
 use reqwest::header::{HeaderMap, HeaderValue};
 
 /// Replaces every known encoding of `secret` with `[REDACTED:<title>]`.

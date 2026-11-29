@@ -170,6 +170,12 @@ impl BrokerConfig {
         self
     }
 
+    /// Returns the machine id bound into leases.
+    #[must_use]
+    pub(crate) const fn machine_id(&self) -> &str {
+        &self.machine_id
+    }
+
     /// Overrides the machine id bound into leases.
     #[must_use]
     pub fn machine_id(mut self, machine_id: String) -> Self {

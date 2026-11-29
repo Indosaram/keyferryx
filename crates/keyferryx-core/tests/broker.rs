@@ -130,6 +130,21 @@ fn result(reply: &keyferryx_core::service::Reply) -> &Value {
     reply.result.as_ref().expect("expected result reply")
 }
 
+async fn auto_approve_once(broker: Arc<Broker>) {
+    for _ in 0..100 {
+        let approvals = broker.owner_approvals_list().expect("list approvals");
+        if let Some(approval) = approvals.first() {
+            broker
+                .owner_decide(approval.id, true, None, false)
+                .await
+                .expect("decide approval");
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("approval never became pending");
+}
+
 async fn listeners(harness: &Harness) -> tokio::task::JoinSet<()> {
     let endpoints = keyferryx_core::service::default_endpoints(&harness.home).expect("endpoints");
     timeout(
@@ -324,6 +339,7 @@ async fn socket_approval_grants_lease_for_registered_agent() {
             tags: vec!["agent".to_owned()],
         })
         .expect("add item");
+    let approver = tokio::spawn(auto_approve_once(Arc::clone(&harness.broker)));
     let replies = roundtrip(
         &harness.home.join("agent.sock"),
         &[
@@ -343,6 +359,7 @@ async fn socket_approval_grants_lease_for_registered_agent() {
     assert_eq!(result(&replies[0])["principal"], json!(principal));
     assert!(replies[1].error.is_none(), "{:?}", replies[1].error);
     assert!(result(&replies[1])["token"].is_string());
+    approver.await.expect("approver task");
     harness.broker.shutdown().await.expect("shutdown");
     timeout(STEP, keyferryx_core::service::stop_all(tasks))
         .await

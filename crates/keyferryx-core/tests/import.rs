@@ -58,8 +58,13 @@ fn assert_secret(value: &SecretString, expected: &str) {
 
 #[test]
 fn bitwarden_plain_import_maps_login_note_and_card() {
-    let items = parse_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
-        .expect("parse plain export");
+    let items = parse_import(
+        ImportFormat::Bitwarden,
+        BITWARDEN_PLAIN.as_bytes(),
+        "",
+        None,
+    )
+    .expect("parse plain export");
     assert_eq!(items.len(), 3);
     let login = &items[0].item;
     assert_eq!(login.title, "GitHub");
@@ -184,7 +189,12 @@ async fn owner_import_preserves_items_and_denial_leaves_store_empty() {
     assert!(
         denied
             .broker
-            .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
+            .owner_import(
+                ImportFormat::Bitwarden,
+                BITWARDEN_PLAIN.as_bytes(),
+                "",
+                None
+            )
             .is_err(),
         "presence denial blocks import"
     );

@@ -28,9 +28,12 @@ impl Harness {
         let store = Arc::new(FileStore::new(&home).expect("identity store"));
         let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
             .presence_timeout(Duration::from_millis(500));
-        let broker = Broker::start(config, Arc::new(ScriptedPresence::new(
-            std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(32),
-        )))
+        let broker = Broker::start(
+            config,
+            Arc::new(ScriptedPresence::new(
+                std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(32),
+            )),
+        )
         .expect("broker start");
         Self { home, broker }
     }
@@ -43,10 +46,9 @@ impl Drop for Harness {
 }
 
 fn assert_report_contract(report: &ImportReport) {
-    assert!(report
-        .warnings
-        .iter()
-        .any(|warning| warning.contains("delete") && warning.to_ascii_lowercase().contains("export")));
+    assert!(report.warnings.iter().any(
+        |warning| warning.contains("delete") && warning.to_ascii_lowercase().contains("export")
+    ));
 }
 
 #[tokio::test]
@@ -54,14 +56,24 @@ async fn owner_import_second_export_is_fully_deduplicated() {
     let harness = Harness::accepting();
     let first = harness
         .broker
-        .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
+        .owner_import(
+            ImportFormat::Bitwarden,
+            BITWARDEN_PLAIN.as_bytes(),
+            "",
+            None,
+        )
         .expect("first import");
     assert_eq!(first.imported, 3);
     assert_eq!(first.skipped_duplicates, 0);
     assert_report_contract(&first);
     let second = harness
         .broker
-        .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
+        .owner_import(
+            ImportFormat::Bitwarden,
+            BITWARDEN_PLAIN.as_bytes(),
+            "",
+            None,
+        )
         .expect("second import");
     assert_eq!(second.imported, 0);
     assert_eq!(second.skipped_duplicates, 3);
@@ -93,13 +105,23 @@ async fn owner_import_deletion_makes_the_record_importable_again() {
     let harness = Harness::accepting();
     let first = harness
         .broker
-        .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
+        .owner_import(
+            ImportFormat::Bitwarden,
+            BITWARDEN_PLAIN.as_bytes(),
+            "",
+            None,
+        )
         .expect("first import");
     let id = first.ids.first().expect("imported id").clone();
     harness.broker.owner_item_delete(&id).expect("delete item");
     let second = harness
         .broker
-        .owner_import(ImportFormat::Bitwarden, BITWARDEN_PLAIN.as_bytes(), "", None)
+        .owner_import(
+            ImportFormat::Bitwarden,
+            BITWARDEN_PLAIN.as_bytes(),
+            "",
+            None,
+        )
         .expect("second import");
     assert_eq!(second.imported, 1);
     assert_eq!(second.skipped_duplicates, 2);
@@ -124,9 +146,11 @@ async fn owner_dispatch_returns_full_import_report() {
     assert_eq!(value["skipped_duplicates"], 0);
     assert_eq!(value["ids"].as_array().expect("ids").len(), 3);
     let warnings = value["warnings"].as_array().expect("warnings");
-    assert!(warnings.iter().any(|warning| warning
-        .as_str()
-        .is_some_and(|text| text.contains("delete") && text.to_ascii_lowercase().contains("export"))));
+    assert!(warnings
+        .iter()
+        .any(|warning| warning.as_str().is_some_and(
+            |text| text.contains("delete") && text.to_ascii_lowercase().contains("export")
+        )));
     let agent_reply = keyferryx_core::service::agent::handle_line(
         &harness.broker,
         &mut Principal::Anonymous,
@@ -134,7 +158,10 @@ async fn owner_dispatch_returns_full_import_report() {
         None,
     )
     .await;
-    assert_eq!(agent_reply.error.expect("error").code, "METHOD_NOT_AVAILABLE");
+    assert_eq!(
+        agent_reply.error.expect("error").code,
+        "METHOD_NOT_AVAILABLE"
+    );
 }
 
 #[test]
@@ -151,7 +178,10 @@ fn kdbx_password_and_keyfile_opening_is_exact() {
         .expect("password and keyfile open");
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].item.title, "Keyfile entry");
-    assert_secret(items[0].item.username.as_ref().expect("username"), "key-user");
+    assert_secret(
+        items[0].item.username.as_ref().expect("username"),
+        "key-user",
+    );
     assert!(parse_import(ImportFormat::Kdbx, &bytes, KDBX_PASSWORD, None).is_err());
     assert!(parse_import(
         ImportFormat::Kdbx,
@@ -186,7 +216,13 @@ async fn failed_keyfile_import_leaves_store_unchanged() {
             .is_err(),
         "missing keyfile must be rejected"
     );
-    assert!(harness.broker.store_for_test().expect("store").list().expect("list").is_empty());
+    assert!(harness
+        .broker
+        .store_for_test()
+        .expect("store")
+        .list()
+        .expect("list")
+        .is_empty());
     assert!(
         harness
             .broker
@@ -199,7 +235,13 @@ async fn failed_keyfile_import_leaves_store_unchanged() {
             .is_err(),
         "wrong keyfile must be rejected"
     );
-    assert!(harness.broker.store_for_test().expect("store").list().expect("list").is_empty());
+    assert!(harness
+        .broker
+        .store_for_test()
+        .expect("store")
+        .list()
+        .expect("list")
+        .is_empty());
     let report = harness
         .broker
         .owner_import(ImportFormat::Kdbx, &bytes, KDBX_PASSWORD, Some(keyfile))

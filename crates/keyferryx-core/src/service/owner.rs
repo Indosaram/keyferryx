@@ -592,20 +592,17 @@ pub async fn dispatch_owner(
                 .map(|value| {
                     value
                         .as_str()
-                        .ok_or_else(|| BrokerError::BadRequest("keyfile_b64 must be a string".into()))
+                        .ok_or_else(|| {
+                            BrokerError::BadRequest("keyfile_b64 must be a string".into())
+                        })
                         .and_then(|encoded| {
-                            BASE64.decode(encoded).map_err(|error| {
-                                BrokerError::BadRequest(error.to_string())
-                            })
+                            BASE64
+                                .decode(encoded)
+                                .map_err(|error| BrokerError::BadRequest(error.to_string()))
                         })
                 })
                 .transpose()?;
-            let report = broker.owner_import(
-                format,
-                &data,
-                password,
-                keyfile.as_deref(),
-            )?;
+            let report = broker.owner_import(format, &data, password, keyfile.as_deref())?;
             Ok(json!({
                 "imported": report.imported,
                 "skipped_duplicates": report.skipped_duplicates,

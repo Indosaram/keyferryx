@@ -313,7 +313,8 @@ async fn list(transport: &dyn ClientTransport, surface: Surface) -> Result<Value
     match transport.call(surface, "owner_items_list", json!({})).await {
         Ok(value) => Ok(value),
         Err(error) if is_missing_owner_method(&error) => {
-            transport.call(Surface::Agent, "list_items", json!({})).await
+            let items = transport.call(Surface::Agent, "list_items", json!({})).await?;
+            Ok(json!({ "items": items }))
         }
         Err(error) => Err(error),
     }

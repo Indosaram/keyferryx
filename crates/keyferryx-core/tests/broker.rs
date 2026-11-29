@@ -304,7 +304,7 @@ async fn socket_approval_denial_rejects_agent_request() {
 
 #[tokio::test]
 async fn socket_approval_grants_lease_for_registered_agent() {
-    let harness = Harness::new();
+    let harness = Harness::with_config(accepting(), Duration::from_secs(2));
     let tasks = listeners(&harness).await;
     let principal = "agent:cli:agent-cap".to_owned();
     let capability = harness

@@ -31,11 +31,6 @@ impl DaemonRuntime for NativeDaemon {
     }
 }
 
-/// Runs the daemon's blocking runtime entry point.
-pub fn daemon(home: Option<PathBuf>) -> Result<(), Error> {
-    NativeDaemon.run(home)
-}
-
 /// Runs the one-decision presence helper with the binary's exact protocol.
 pub fn presence_helper(args: &HelperArgs) -> ExitCode {
     let reason = OsString::from(&args.reason);

@@ -24,7 +24,7 @@ use clap::Parser as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use self::runtime::{presence_helper, daemon, DaemonRuntime, NativeDaemon};
+use self::runtime::{presence_helper, DaemonRuntime, NativeDaemon};
 
 /// Which broker surface a command is allowed to use.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

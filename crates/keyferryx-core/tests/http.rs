@@ -129,7 +129,10 @@ impl Harness {
         reply["token"].as_str().expect("lease token").to_owned()
     }
 
-    async fn request(&mut self, params: Value) -> Result<Value, keyferryx_core::service::BrokerError> {
+    async fn request(
+        &mut self,
+        params: Value,
+    ) -> Result<Value, keyferryx_core::service::BrokerError> {
         let envelope = Envelope {
             id: "http".to_owned(),
             method: "http_request".to_owned(),
@@ -367,10 +370,10 @@ async fn redirect_to_disallowed_host_is_refused_before_contact() {
         .await;
     let first = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(302).insert_header(
-            "Location",
-            format!("{}/next", uri_as(&second, "localhost")),
-        ))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", format!("{}/next", uri_as(&second, "localhost"))),
+        )
         .expect(1)
         .mount(&first)
         .await;

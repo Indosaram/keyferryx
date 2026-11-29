@@ -244,8 +244,8 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
         Ok(result) => result.map_err(ExecError::Spawn)?,
         Err(_) => {
             child.kill().await.map_err(ExecError::Spawn)?;
-            await_reader("stdout", &mut stdout_task).await?;
-            await_reader("stderr", &mut stderr_task).await?;
+            let _ = await_reader("stdout", &mut stdout_task).await?;
+            let _ = await_reader("stderr", &mut stderr_task).await?;
             return Err(ExecError::Timeout);
         }
     };

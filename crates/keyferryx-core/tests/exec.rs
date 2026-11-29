@@ -386,21 +386,11 @@ async fn exec_call(harness: &Harness, token: &str, argv: Value, cwd: Option<&Pat
 async fn interpreter_programs_are_refused_without_approval() {
     let mut harness = Harness::new().await;
     for program in ["/usr/bin/env", "/bin/sh"] {
-        let result = exec_lease_with_approval(
-            &harness,
-            Path::new(program),
-            Vec::new(),
-            true,
-            false,
-        )
-        .await;
+        let result =
+            exec_lease_with_approval(&harness, Path::new(program), Vec::new(), true, false).await;
         assert_eq!(result, Err("INTERPRETER_REFUSED".to_owned()), "{program}");
         assert!(
-            harness
-                .last_lease_id
-                .lock()
-                .expect("lease mutex")
-                .is_none(),
+            harness.last_lease_id.lock().expect("lease mutex").is_none(),
             "no lease id may be recorded for {program}"
         );
     }

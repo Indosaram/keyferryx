@@ -61,8 +61,8 @@ fn vault<'a>(home: &Path, id: &'a Identity) -> Store<'a> {
 #[test]
 fn issue_refuses_unapproved_interpreter_purpose() {
     // Given
-    let program = fs::canonicalize("/bin/sh")
-        .unwrap_or_else(|_| Path::new("/bin/sh").to_path_buf());
+    let program =
+        fs::canonicalize("/bin/sh").unwrap_or_else(|_| Path::new("/bin/sh").to_path_buf());
     // When
     let result = LeasePurpose::exec(ExecLeaseInput {
         program_path: program,

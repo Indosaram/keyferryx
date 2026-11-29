@@ -104,7 +104,8 @@ impl Broker {
             None
         };
         let outcome = if approve {
-            match self.resolve_approved(context, &info, ttl_override, interpreter_approved, method) {
+            match self.resolve_approved(context, &info, ttl_override, interpreter_approved, method)
+            {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     resolve_approval(self, approval_id, Err(BrokerError::InterpreterRefused))?;

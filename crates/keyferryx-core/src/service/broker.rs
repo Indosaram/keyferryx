@@ -294,6 +294,7 @@ impl Broker {
                 None,
                 Some(event.to_string()),
                 None,
+                None,
             )?;
         }
         broker.record(Event::BrokerStarted, "broker", None, None, None, None, None)?;

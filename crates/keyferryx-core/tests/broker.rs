@@ -29,6 +29,7 @@ fn denying() -> Arc<ScriptedPresence> {
 
 struct Harness {
     home: PathBuf,
+    device: DeviceId,
     broker: Arc<Broker>,
 }
 
@@ -45,12 +46,17 @@ impl Harness {
         let home = std::env::temp_dir().join(format!("kfx-broker-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
         let store = Arc::new(FileStore::new(&home).expect("file identity store"));
-        let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
+        let device = DeviceId::new();
+        let config = BrokerConfig::new(home.clone(), device, store)
             .approval_timeout(approval_timeout)
             .presence_timeout(Duration::from_millis(500))
             .machine_id("test-machine".to_owned());
         let broker = Broker::start(config, presence).expect("broker start");
-        Self { home, broker }
+        Self {
+            home,
+            device,
+            broker,
+        }
     }
 
 }
@@ -234,7 +240,7 @@ async fn owner_reveal_requires_presence_and_returns_secret() {
 
 #[tokio::test]
 async fn socket_approval_denial_rejects_agent_request() {
-    let harness = Harness::with_presence(denying());
+    let harness = Harness::new();
     let id = ItemId::try_from("33333333-3333-4333-8333-333333333333".to_owned()).expect("item id");
     harness
         .broker
@@ -402,7 +408,7 @@ async fn logging_never_contains_secrets() {
 async fn single_writer_lock_is_exclusive() {
     let harness = Harness::new();
     let store = Arc::new(FileStore::new(&harness.home).expect("file identity store"));
-    let config = BrokerConfig::new(harness.home.clone(), DeviceId::new(), store);
+    let config = BrokerConfig::new(harness.home.clone(), harness.device, store);
     assert!(matches!(
         Broker::start(config, accepting()),
         Err(keyferryx_core::service::BrokerError::Busy)
@@ -416,7 +422,7 @@ async fn shutdown_releases_writer_lock_and_survives_leases() {
     harness.broker.shutdown().await.expect("shutdown");
     let store = Arc::new(FileStore::new(&harness.home).expect("file identity store"));
     let restarted = Broker::start(
-        BrokerConfig::new(harness.home.clone(), DeviceId::new(), store),
+        BrokerConfig::new(harness.home.clone(), harness.device, store),
         accepting(),
     )
     .expect("restart after shutdown");

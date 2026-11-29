@@ -320,13 +320,36 @@ pub async fn serve_unix(
     broker: Arc<Broker>,
     stream: tokio::net::UnixStream,
 ) -> Result<(), BrokerError> {
+    let shutdown = broker.shutdown_signal();
+    serve_until_shutdown(broker, stream, shutdown).await
+}
+
+/// Serves a Unix stream until shutdown or disconnect.
+#[cfg(unix)]
+pub async fn serve_until_shutdown(
+    broker: Arc<Broker>,
+    stream: tokio::net::UnixStream,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), BrokerError> {
     super::transport::verify_unix_peer(&stream, super::transport::current_uid())
         .map_err(|error| BrokerError::Transport(error.to_string()))?;
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let mut principal = Principal::Anonymous;
     loop {
-        let line = read_frame(&mut reader, 1_048_576).await?;
+        if *shutdown.borrow() {
+            return Ok(());
+        }
+        let line = tokio::select! {
+            _ = shutdown.changed() => return Ok(()),
+            frame = read_frame(&mut reader, super::transport::MAX_FRAME_BYTES) => {
+                match frame {
+                    Ok(line) => line,
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(error) => return Err(BrokerError::Transport(error.to_string())),
+                }
+            }
+        };
         let reply = handle_line(&broker, &mut principal, &line, None).await;
         write_reply(&mut writer, reply).await?;
     }
@@ -416,6 +439,35 @@ fn error_code(error: &BrokerError) -> &'static str {
         BrokerError::Audit(_) => "AUDIT_FAILED",
         BrokerError::Transport(_) => "TRANSPORT_FAILED",
         BrokerError::Json(_) => "BAD_REQUEST",
+    }
+}
+
+/// Serves a TCP stream until shutdown or disconnect.
+#[cfg(not(unix))]
+pub async fn serve_tcp_until_shutdown(
+    broker: Arc<Broker>,
+    mut stream: TcpStream,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), BrokerError> {
+    let mut principal = Principal::Anonymous;
+    loop {
+        if *shutdown.borrow() {
+            return Ok(());
+        }
+        let line = tokio::select! {
+            _ = shutdown.changed() => return Ok(()),
+            frame = read_tcp_frame(&mut stream, super::transport::MAX_FRAME_BYTES) => {
+                match frame {
+                    Ok(line) => line,
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(error) => return Err(BrokerError::Transport(error.to_string())),
+                }
+            }
+        };
+        let reply = handle_line(&broker, &mut principal, &line, None).await;
+        let bytes = serde_json::to_vec(&reply)?;
+        stream.write_all(&bytes).await?;
+        stream.write_all(b"\n").await?;
     }
 }
 

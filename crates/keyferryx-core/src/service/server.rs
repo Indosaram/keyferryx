@@ -21,33 +21,54 @@ pub async fn start_all(
         let listener = Arc::new(endpoint.bind()?);
         let broker = Arc::clone(&broker);
         let shutdown = broker.shutdown_signal();
+        let serve_shutdown = shutdown.clone();
         let stop_listener = Arc::clone(&listener);
         let stop_signal = shutdown.clone();
         tasks.spawn(async move {
-            watch_stop(stop_signal, stop_listener).await;
+            if let Err(error) = watch_stop(stop_signal, stop_listener).await {
+                eprintln!("broker shutdown watch failed: {error}");
+            }
         });
         tasks.spawn(async move {
-            run_one(broker, listener, shutdown).await;
+            run_one(broker, listener, serve_shutdown, shutdown).await;
         });
     }
     Ok(tasks)
 }
 
+async fn watch_stop(
+    mut shutdown: watch::Receiver<bool>,
+    listener: Arc<BoundEndpoint>,
+) -> Result<(), watch::error::RecvError> {
+    if !*shutdown.borrow() {
+        shutdown.changed().await?;
+    }
+    drop(listener);
+    Ok(())
+}
+
 async fn run_one(
     broker: Arc<Broker>,
     listener: Arc<BoundEndpoint>,
+    serve_shutdown: watch::Receiver<bool>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     loop {
+        if *shutdown.borrow() {
+            break;
+        }
         tokio::select! {
             _ = shutdown.changed() => break,
             accepted = listener.accept() => {
                 match accepted {
                     Ok(stream) => {
                         let broker = Arc::clone(&broker);
-                        match listener.serve(broker, stream).await {
-                            Ok(()) | Err(_) => {}
-                        }
+                        let serve_shutdown = serve_shutdown.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = listener.serve(broker, stream, serve_shutdown).await {
+                                eprintln!("broker connection failed: {error}");
+                            }
+                        });
                     }
                     Err(error) => {
                         eprintln!("broker socket accept failed: {error}");
@@ -57,16 +78,6 @@ async fn run_one(
             }
         }
     }
-}
-
-async fn watch_stop(mut shutdown: watch::Receiver<bool>, listener: Arc<BoundEndpoint>) {
-    while !*shutdown.borrow() {
-        match shutdown.changed().await {
-            Ok(()) => break,
-            Err(_) => break,
-        }
-    }
-    drop(listener);
 }
 
 /// Stops all listener tasks and waits for their completion.

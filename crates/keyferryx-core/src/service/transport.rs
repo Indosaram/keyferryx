@@ -149,29 +149,31 @@ impl BoundEndpoint {
         })
     }
 
-    /// Serves one accepted connection on this surface.
+    /// Serves one accepted connection until shutdown or disconnect.
     pub fn serve(
         &self,
         broker: Arc<Broker>,
         stream: Accepted,
+        shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Pin<Box<dyn Future<Output = Result<(), BrokerError>> + Send + '_>> {
         Box::pin(async move {
             match (&self.inner, stream) {
                 #[cfg(unix)]
-                (BoundKind::Agent(_), Accepted::Agent(stream)) => {
-                    super::agent::serve_unix(broker, stream).await
+                (BoundKind::Agent(_), Accepted::Agent(value)) => {
+                    super::agent::serve_until_shutdown(broker, value, shutdown).await
                 }
                 #[cfg(unix)]
-                (BoundKind::Owner(_), Accepted::Owner(stream)) => {
-                    super::owner::serve_unix(broker, stream).await
+                (BoundKind::Owner(_), Accepted::Owner(value)) => {
+                    super::owner::serve_until_shutdown(broker, value, shutdown).await
                 }
                 #[cfg(not(unix))]
-                (BoundKind::AgentTcp(_), Accepted::AgentTcp(stream)) => {
-                    super::agent::serve_tcp(broker, stream, String::new()).await
+                (BoundKind::AgentTcp(_), Accepted::AgentTcp(value)) => {
+                    super::agent::serve_tcp_until_shutdown(broker, value, shutdown).await
                 }
                 #[cfg(not(unix))]
-                (BoundKind::OwnerTcp(_), Accepted::OwnerTcp(stream)) => {
-                    super::owner::serve_tcp(broker, stream, String::new()).await
+                (BoundKind::OwnerTcp(_), Accepted::OwnerTcp(value)) => {
+                    super::owner::serve_tcp_until_shutdown(broker, value, String::new(), shutdown)
+                        .await
                 }
                 _ => Err(BrokerError::Transport("endpoint surface mismatch".into())),
             }
@@ -226,6 +228,7 @@ impl Endpoint for UnixEndpoint {
 
     fn bind(&self) -> io::Result<BoundEndpoint> {
         let listener = std::os::unix::net::UnixListener::bind(&self.path)?;
+        listener.set_nonblocking(true)?;
         #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
@@ -305,8 +308,6 @@ impl Endpoint for TcpEndpoint {
     }
 
     fn bind(&self) -> io::Result<BoundEndpoint> {
-        // Async bind happens inside the spawned accept loop; a placeholder cannot
-        // be returned here. Use an ephemeral std listener instead.
         let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))?;
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;

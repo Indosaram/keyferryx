@@ -632,12 +632,35 @@ pub async fn serve_unix(
     broker: Arc<Broker>,
     stream: tokio::net::UnixStream,
 ) -> Result<(), BrokerError> {
+    let shutdown = broker.shutdown_signal();
+    serve_until_shutdown(broker, stream, shutdown).await
+}
+
+/// Serves an owner Unix stream until shutdown or disconnect.
+#[cfg(unix)]
+pub async fn serve_until_shutdown(
+    broker: Arc<Broker>,
+    stream: tokio::net::UnixStream,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), BrokerError> {
     super::transport::verify_unix_peer(&stream, super::transport::current_uid())
         .map_err(|error| BrokerError::Transport(error.to_string()))?;
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     loop {
-        let line = super::transport::read_frame(&mut reader, 1_048_576).await?;
+        if *shutdown.borrow() {
+            return Ok(());
+        }
+        let line = tokio::select! {
+            _ = shutdown.changed() => return Ok(()),
+            frame = super::transport::read_frame(&mut reader, super::transport::MAX_FRAME_BYTES) => {
+                match frame {
+                    Ok(line) => line,
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(error) => return Err(BrokerError::Transport(error.to_string())),
+                }
+            }
+        };
         let request: Envelope = match serde_json::from_str(&line) {
             Ok(request) => request,
             Err(error) => {
@@ -684,9 +707,33 @@ pub async fn serve_tcp(
     mut stream: tokio::net::TcpStream,
     expected_token: String,
 ) -> Result<(), BrokerError> {
+    let shutdown = broker.shutdown_signal();
+    serve_tcp_until_shutdown(broker, stream, expected_token, shutdown).await
+}
+
+/// Serves an owner TCP stream until shutdown or disconnect.
+#[cfg(not(unix))]
+pub async fn serve_tcp_until_shutdown(
+    broker: Arc<Broker>,
+    mut stream: tokio::net::TcpStream,
+    expected_token: String,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), BrokerError> {
     let mut authenticated = false;
     loop {
-        let line = super::transport::read_tcp_frame(&mut stream, 1_048_576).await?;
+        if *shutdown.borrow() {
+            return Ok(());
+        }
+        let line = tokio::select! {
+            _ = shutdown.changed() => return Ok(()),
+            frame = super::transport::read_tcp_frame(&mut stream, super::transport::MAX_FRAME_BYTES) => {
+                match frame {
+                    Ok(line) => line,
+                    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(error) => return Err(BrokerError::Transport(error.to_string())),
+                }
+            }
+        };
         let request: Envelope = match serde_json::from_str(&line) {
             Ok(request) => request,
             Err(error) => {

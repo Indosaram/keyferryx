@@ -235,23 +235,21 @@ async fn connect(
     client: Arc<dyn McpAgentClient>,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ClientConfig> {
     let (server_io, client_io) = duplex(64 * 1024);
-    let mcp_client = client;
-    let client = timeout(
-        ClientConfig::default()
-            .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
-            .serve(client_io),
-    )
-    .await
-    .expect("client initialize");
     tokio::spawn(async move {
-        serve_agent_client(mcp_client, server_io)
+        serve_agent_client(client, server_io)
             .await
             .expect("MCP server start")
             .waiting()
             .await
             .expect("MCP server end");
     });
-    client
+    timeout(
+        ClientConfig::default()
+            .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
+            .serve(client_io),
+    )
+    .await
+    .expect("client initialize")
 }
 
 #[tokio::test]

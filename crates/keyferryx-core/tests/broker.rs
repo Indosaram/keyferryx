@@ -112,6 +112,10 @@ fn error_code(reply: &keyferryx_core::service::Reply) -> &str {
         .as_str()
 }
 
+fn result(reply: &keyferryx_core::service::Reply) -> &Value {
+    reply.result.as_ref().expect("expected result reply")
+}
+
 #[tokio::test]
 async fn real_sockets_start_and_stop_cleanly() {
     let harness = Harness::new();
@@ -277,11 +281,11 @@ async fn socket_approval_grants_lease_for_registered_agent() {
     )
     .await;
     assert!(replies[0].error.is_none());
-    let capability = replies[0].result["capability"]
+    let capability = result(&replies[0])["capability"]
         .as_str()
         .expect("capability")
         .to_owned();
-    let principal = replies[0].result["principal"]
+    let principal = result(&replies[0])["principal"]
         .as_str()
         .expect("principal")
         .to_owned();
@@ -319,9 +323,9 @@ async fn socket_approval_grants_lease_for_registered_agent() {
         ],
     )
     .await;
-    assert_eq!(replies[0].result["principal"], json!(principal));
+    assert_eq!(result(&replies[0])["principal"], json!(principal));
     assert!(replies[1].error.is_none(), "{:?}", replies[1].error);
-    assert!(replies[1].result["token"].is_string());
+    assert!(result(&replies[1])["token"].is_string());
     harness.broker.shutdown().await.expect("shutdown");
     timeout(STEP, keyferryx_core::service::stop_all(tasks))
         .await

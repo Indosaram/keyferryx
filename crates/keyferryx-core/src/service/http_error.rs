@@ -75,14 +75,12 @@ pub(crate) fn deny(
         HttpError::HostNotAllowed => "host_mismatch",
         _ => "policy_deny",
     };
-    broker.record(
+    broker.record_denied(
         Event::LeaseDenied,
         principal,
         item_id,
         lease_id,
-        Some("http".to_owned()),
-        None,
-        Some(denial_reason),
+        denial_reason,
     )?;
     Ok(BrokerError::Http(error))
 }

@@ -64,7 +64,6 @@ pub(crate) async fn finish(
         Some(lease.lease_id),
         Some("http".to_owned()),
         None,
-        None,
     )?;
     Ok(json!({ "status": status, "headers": headers, "body": body }))
 }

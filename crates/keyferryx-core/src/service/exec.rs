@@ -126,21 +126,32 @@ pub async fn execute(
     request: &ExecRequest<'_>,
 ) -> Result<ExecResult, ExecError> {
     let outcome = run(broker, request).await;
-    let (event, reason) = match &outcome {
-        Ok(_) => (Event::LeaseUsed, None),
-        Err(error) => (Event::LeaseDenied, Some(exec_denial_reason(error))),
-    };
-    broker
-        .record(
-            event,
-            request.principal,
-            None,
-            None,
-            Some("exec".into()),
-            None,
-            reason,
-        )
-        .map_err(|error| ExecError::Audit(error.to_string()))?;
+    let reason = outcome
+        .as_ref()
+        .err()
+        .map(exec_denial_reason);
+    if let Some(reason) = reason {
+        broker
+            .record_denied(
+                Event::LeaseDenied,
+                request.principal,
+                None,
+                None,
+                reason,
+            )
+            .map_err(|error| ExecError::Audit(error.to_string()))?;
+    } else {
+        broker
+            .record(
+                Event::LeaseUsed,
+                request.principal,
+                None,
+                None,
+                Some("exec".into()),
+                None,
+            )
+            .map_err(|error| ExecError::Audit(error.to_string()))?;
+    }
     outcome
 }
 

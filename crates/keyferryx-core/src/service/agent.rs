@@ -203,14 +203,12 @@ async fn request_lease(
     let decision = broker.evaluate(principal.as_str(), &item_id, &purpose)?;
     let (ttl, max_uses) = match decision {
         PolicyDecision::Deny { .. } => {
-            broker.record(
+            broker.record_denied(
                 Event::LeaseDenied,
                 principal.as_str(),
                 Some(item_id.clone()),
                 None,
-                Some(purpose_kind_name(&purpose).to_owned()),
-                None,
-                Some("policy_deny"),
+                "policy_deny",
             )?;
             return Err(BrokerError::Denied);
         }
@@ -345,7 +343,6 @@ async fn revoke_own(
         None,
         None,
         None,
-        None,
     )?;
     Ok(json!({ "revoked": revoked }))
 }
@@ -364,15 +361,6 @@ fn exec_approval_details(purpose: &Purpose) -> Option<super::protocol::ExecAppro
             interpreter_warning: crate::lease::is_interpreter(program_path),
         }),
         Purpose::Http { .. } | Purpose::BrowserFill { .. } | Purpose::SshAskpass { .. } => None,
-    }
-}
-
-fn purpose_kind_name(purpose: &Purpose) -> &'static str {
-    match purpose {
-        Purpose::Exec { .. } => "exec",
-        Purpose::Http { .. } => "http",
-        Purpose::BrowserFill { .. } => "browser",
-        Purpose::SshAskpass { .. } => "ssh",
     }
 }
 

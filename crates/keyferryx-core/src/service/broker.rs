@@ -294,10 +294,9 @@ impl Broker {
                 None,
                 Some(event.to_string()),
                 None,
-                None,
             )?;
         }
-        broker.record(Event::BrokerStarted, "broker", None, None, None, None, None)?;
+        broker.record(Event::BrokerStarted, "broker", None, None, None, None)?;
         Ok(broker)
     }
 
@@ -311,7 +310,7 @@ impl Broker {
         while self.inflight.load(Ordering::Acquire) > 0 && started.elapsed() < DRAIN_TIMEOUT {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.record(Event::BrokerStopped, "broker", None, None, None, None, None)?;
+        self.record(Event::BrokerStopped, "broker", None, None, None, None)?;
         {
             let mut store = Self::open_store(&self.home, &self.identity)?;
             let leases = open_anchored(&self.home, &self.identity, &store)?;
@@ -429,8 +428,38 @@ impl Broker {
         lease_id: Option<Uuid>,
         purpose_kind: Option<String>,
         approver: Option<String>,
-        denial_reason: Option<&str>,
     ) -> Result<(), BrokerError> {
+        self.append_record(Record {
+            event,
+            principal: principal.to_owned(),
+            item_id: item_id.map(String::from),
+            lease_id: lease_id.map(|id| id.to_string()),
+            purpose_kind,
+            approver,
+            denial_reason: None,
+        })
+    }
+
+    pub(crate) fn record_denied(
+        &self,
+        event: Event,
+        principal: &str,
+        item_id: Option<ItemId>,
+        lease_id: Option<Uuid>,
+        denial_reason: &str,
+    ) -> Result<(), BrokerError> {
+        self.append_record(Record {
+            event,
+            principal: principal.to_owned(),
+            item_id: item_id.map(String::from),
+            lease_id: lease_id.map(|id| id.to_string()),
+            purpose_kind: None,
+            approver: None,
+            denial_reason: Some(denial_reason.to_owned()),
+        })
+    }
+
+    fn append_record(&self, entry: Record) -> Result<(), BrokerError> {
         let guard = self
             .writer
             .lock()
@@ -438,18 +467,7 @@ impl Broker {
         let guard = guard
             .as_ref()
             .ok_or_else(|| BrokerError::Transport("writer lock released".to_owned()))?;
-        self.audit()?.append(
-            guard,
-            &Record {
-                event,
-                principal: principal.to_owned(),
-                item_id: item_id.map(String::from),
-                lease_id: lease_id.map(|id| id.to_string()),
-                purpose_kind,
-                approver,
-                denial_reason: denial_reason.map(str::to_owned),
-            },
-        )?;
+        self.audit()?.append(guard, &entry)?;
         Ok(())
     }
 
@@ -548,7 +566,6 @@ impl Broker {
             Some(context.item_id.clone()),
             Some(lease.lease_id),
             Some(purpose_kind(&context.purpose).to_owned()),
-            None,
             None,
         )?;
         Ok(LeaseGrant {

@@ -168,7 +168,8 @@ impl Broker {
                     Some(context.item_id.clone()),
                     None,
                     None,
-                    approver.map(str::to_owned), None,
+                    approver.map(str::to_owned),
+                    None,
                 )?;
                 Ok(ApprovalOutcome::Lease(self.issue_lease(
                     &context,
@@ -198,7 +199,8 @@ impl Broker {
                     None,
                     None,
                     None,
-                    approver.map(str::to_owned), None,
+                    approver.map(str::to_owned),
+                    None,
                 )?;
                 Ok(ApprovalOutcome::Register {
                     principal,
@@ -224,7 +226,8 @@ impl Broker {
             Some(id.clone()),
             None,
             None,
-            None, None,
+            None,
+            None,
         )?;
         Ok(id)
     }
@@ -242,7 +245,15 @@ impl Broker {
         let item = build_item(id.clone(), input);
         let mut store = self.store()?;
         store.update(&item)?;
-        self.record(Event::ItemUpdated, "owner", Some(id), None, None, None, None)?;
+        self.record(
+            Event::ItemUpdated,
+            "owner",
+            Some(id),
+            None,
+            None,
+            None,
+            None,
+        )?;
         Ok(())
     }
 
@@ -260,7 +271,8 @@ impl Broker {
             Some(id.clone()),
             None,
             None,
-            None, None,
+            None,
+            None,
         )?;
         Ok(())
     }
@@ -279,7 +291,8 @@ impl Broker {
             Some(id.clone()),
             None,
             Some("reveal".to_owned()),
-            Some(confirmation_method(method).to_owned()), None,
+            Some(confirmation_method(method).to_owned()),
+            None,
         )?;
         Ok(secret_from(item.item.secret))
     }
@@ -334,7 +347,8 @@ impl Broker {
                 Some(record.id.clone()),
                 None,
                 Some("import".to_owned()),
-                Some(confirmation_method(method).to_owned()), None,
+                Some(confirmation_method(method).to_owned()),
+                None,
             )?;
             seen.push(identity);
             ids.push(record.id);
@@ -365,7 +379,8 @@ impl Broker {
             None,
             None,
             None,
-            Some(confirmation_method(method).to_owned()), None,
+            Some(confirmation_method(method).to_owned()),
+            None,
         )?;
         Ok(())
     }
@@ -412,7 +427,8 @@ impl Broker {
             None,
             None,
             None,
-            Some(confirmation_method(method).to_owned()), None,
+            Some(confirmation_method(method).to_owned()),
+            None,
         )?;
         Ok(())
     }

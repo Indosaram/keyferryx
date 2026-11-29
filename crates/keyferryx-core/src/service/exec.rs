@@ -147,8 +147,9 @@ pub async fn execute(
 fn exec_denial_reason(error: &ExecError) -> &'static str {
     match error {
         ExecError::Lease(crate::lease::LeaseError::Expired) => "lease_expired",
-        ExecError::Lease(crate::lease::LeaseError::Revoked)
-        | ExecError::LeaseState(_) => "lease_revoked",
+        ExecError::Lease(crate::lease::LeaseError::Revoked) | ExecError::LeaseState(_) => {
+            "lease_revoked"
+        }
         ExecError::Lease(crate::lease::LeaseError::MaxUsesExceeded) => "max_uses_exhausted",
         ExecError::ProgramChanged => "program_mismatch",
         _ => "policy_deny",

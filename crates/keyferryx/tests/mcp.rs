@@ -125,7 +125,7 @@ action = "deny"
         item_id
     }
 
-    async fn shutdown(mut self) {
+    async fn shutdown(self) {
         self.broker.shutdown().await.expect("broker shutdown");
         keyferryx_core::service::stop_all(self.tasks).await;
     }
@@ -220,11 +220,12 @@ async fn connect(
     client: Arc<dyn McpAgentClient>,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, TestClient> {
     let (server_io, client_io) = duplex(64 * 1024);
+    let mcp_client = client;
     let client = timeout(TestClient.serve(client_io))
         .await
         .expect("client initialize");
     tokio::spawn(async move {
-        let service = run_stdio(client).await.expect("MCP server start");
+        let service = run_stdio(mcp_client).await.expect("MCP server start");
         drop(service);
     });
     client

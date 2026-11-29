@@ -100,6 +100,7 @@ impl McpAgentClient for SocketAgentClient {
             let reply: Reply = {
                 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
+                let _ = &self.transport_token;
                 let path = self.home.join("agent.sock");
                 let stream = tokio::net::UnixStream::connect(&path).await?;
                 let (reader, mut writer) = tokio::io::split(stream);
@@ -370,13 +371,15 @@ impl KeyferryxMcp {
                 return ToolFailure::bad_request("lease_token is required").result();
             }
         };
-        let mut params = json!({
+        let params = json!({
             "lease_token": lease_token,
+            "item": request.item,
+            "env_name": request.env_name,
+            "program": request.program,
+            "args": request.args,
             "params": request.params,
+            "cwd": request.cwd,
         });
-        if let Some(cwd) = request.cwd {
-            params["cwd"] = json!(cwd);
-        }
         match Self::request(self.client.as_ref(), "exec", params).await {
             Ok(reply) => Self::result(reply),
             Err(error) => error.result(),
@@ -391,6 +394,7 @@ impl KeyferryxMcp {
         };
         let params = json!({
             "lease_token": lease_token,
+            "item": request.item,
             "method": request.method,
             "url": request.url,
             "headers": request.headers,

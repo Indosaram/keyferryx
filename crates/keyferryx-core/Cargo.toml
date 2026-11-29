@@ -31,7 +31,7 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["block-padding"] }
 hmac = "0.12"
 pbkdf2 = "0.12"
-keepass = { version = "0.17", default-features = false, features = ["save_kdbx4"] }
+keepass = { version = "=0.8.0", default-features = false, features = ["save_kdbx4"] }
 base32 = "0.5"
 byteorder = "1"
 flate2 = "1"

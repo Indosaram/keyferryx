@@ -12,7 +12,7 @@ use tokio::io::{AsyncWriteExt, BufReader};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::audit::{Event, VerifySummary};
+use crate::audit::{parse_stats_window, AuditStats, Event, VerifySummary};
 use crate::identity::DeviceId;
 use crate::import::{parse_import, ImportFormat, ImportReport};
 use crate::lease::{
@@ -444,6 +444,20 @@ impl Broker {
         Ok(self.audit()?.verify()?)
     }
 
+    /// Aggregates audit events after verifying the signed chain.
+    ///
+    /// # Errors
+    /// Returns an invalid-window error or the first integrity failure.
+    pub fn owner_audit_stats(&self, since: Option<&str>) -> Result<AuditStats, BrokerError> {
+        let seconds = match since {
+            Some(text) => parse_stats_window(text)
+                .map_err(|error| BrokerError::BadRequest(error.to_string()))?,
+            None => parse_stats_window("24h")
+                .map_err(|error| BrokerError::BadRequest(error.to_string()))?,
+        };
+        Ok(self.audit()?.stats(seconds)?)
+    }
+
     /// Mints an in-process session capability bound to `principal`.
     ///
     /// # Errors
@@ -635,6 +649,10 @@ pub async fn dispatch_owner(
         "audit.verify" => {
             let summary = broker.owner_audit_verify()?;
             Ok(json!({ "entries": summary.entries, "files": summary.files }))
+        }
+        "audit.stats" => {
+            let since = params.get("since").and_then(Value::as_str);
+            Ok(serde_json::to_value(broker.owner_audit_stats(since)?)?)
         }
         _ => Err(BrokerError::MethodNotAvailable),
     }

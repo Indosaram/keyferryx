@@ -4,7 +4,9 @@ use std::fs;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use tokio::time::{sleep, Duration};
+use tokio::time::sleep;
+
+use keyferryx_core::audit::parse_stats_window;
 
 use super::{
     read_secret, ApprovalsArgs, ApproveArgs, AuditCommand, BitwardenArgs, ClientTransport,
@@ -180,7 +182,8 @@ pub async fn audit(
                 .await
         }
         AuditCommand::Stats(args) => {
-            parse_duration(&args.since)?;
+            parse_stats_window(&args.since)
+                .map_err(|error| Error::Usage(error.to_string()))?;
             transport
                 .call(
                     Surface::Owner,
@@ -248,28 +251,4 @@ async fn import_bitwarden(
             }),
         )
         .await
-}
-
-fn parse_duration(text: &str) -> Result<Duration, Error> {
-    let split = text
-        .find(|character: char| !character.is_ascii_digit())
-        .unwrap_or(text.len());
-    let (digits, unit) = text.split_at(split);
-    let amount = digits
-        .parse::<u64>()
-        .map_err(|_| Error::Usage(format!("invalid duration {text}")))?;
-    let seconds = match unit {
-        "s" | "" => amount,
-        "m" => amount
-            .checked_mul(60)
-            .ok_or_else(|| Error::Usage("duration overflow".into()))?,
-        "h" => amount
-            .checked_mul(3600)
-            .ok_or_else(|| Error::Usage("duration overflow".into()))?,
-        "d" => amount
-            .checked_mul(86_400)
-            .ok_or_else(|| Error::Usage("duration overflow".into()))?,
-        _ => return Err(Error::Usage(format!("unknown duration unit {unit}"))),
-    };
-    Ok(Duration::from_secs(seconds))
 }

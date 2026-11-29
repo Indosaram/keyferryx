@@ -135,7 +135,7 @@ These commands need a lease purpose matching the program or host. The CLI `reque
 ./target/release/keyferryx audit tail --n 5
 ```
 
-`verify` exits 0 and returns `{"entries":N,"files":M}`. It exits 4 on a broken chain. `tail` shows the last events, including the rejected approval. The CLI also exposes `audit stats --since 24h` with `s`, `m`, `h`, and `d` suffixes, but the broker does not implement the `audit.stats` handler at this commit; the command currently returns `METHOD_NOT_AVAILABLE` and exit 4. It is scheduled for task 25.
+`verify` exits 0 and returns `{"entries":N,"files":M}`. It exits 4 on a broken chain. `tail` shows the last events, including the rejected approval. `audit stats --since 24h --json` is live and prints verified windowed counts such as `approvals`, `denials`, `denials_by_reason`, `revocations`, `active_leases_issued`, `top_principals`, and `top_items`; use `s`, `m`, `h`, or `d` suffixes or a bare integer number of seconds. It never prints secret values. The raw agent surface rejects `audit.stats` with `METHOD_NOT_AVAILABLE`.
 
 ## Exit codes
 

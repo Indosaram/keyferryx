@@ -406,6 +406,58 @@ mod sockets {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn audit_stats_returns_verified_counts_over_real_owner_socket() {
+        // Given a real broker with one seeded item-added event containing a canary secret.
+        let harness = Harness::new(accepting());
+        add_item(
+            &harness,
+            "33333333-3333-4333-8333-333333333333",
+            CANARY,
+        );
+        // When
+        let output = harness
+            .command()
+            .args(["audit", "stats", "--since", "24h", "--json"])
+            .timeout(STEP)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        // Then
+        let text = String::from_utf8(output).expect("utf8 output");
+        assert!(!text.contains(CANARY), "{text}");
+        let stats: Value = serde_json::from_str(&text).expect("stats json");
+        assert_eq!(stats["window_seconds"], json!(86_400));
+        assert!(stats["chain_verified"].as_bool().unwrap_or(false));
+        assert_eq!(stats["total_events"], json!(1));
+        assert_eq!(stats["approvals"], json!(0));
+        assert_eq!(stats["denials"], json!(0));
+        assert_eq!(stats["revocations"], json!(0));
+        assert_eq!(stats["top_principals"][0]["key"], json!("owner"));
+        assert_eq!(
+            stats["top_items"][0]["key"],
+            json!("33333333-3333-4333-8333-333333333333")
+        );
+        harness.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn audit_stats_rejects_an_invalid_duration_with_exit_two() {
+        // Given a real broker socket.
+        let harness = Harness::new(accepting());
+        // When
+        let assert = harness
+            .command()
+            .args(["audit", "stats", "--since", "24x", "--json"])
+            .timeout(STEP)
+            .assert();
+        // Then
+        assert.code(2);
+        harness.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn audit_verify_and_whoami_succeed_over_real_sockets() {
         // Given
         let harness = Harness::new(accepting());

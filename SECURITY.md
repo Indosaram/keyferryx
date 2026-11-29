@@ -63,6 +63,6 @@ keyferryx audit tail --n 20
 keyferryx audit verify --json
 ```
 
-A successful `verify` returns an object with `entries` and `files`. Failure exits non-zero and names the first bad sequence and reason, such as `HashMismatch`, `SignatureInvalid`, `SequenceGap`, or `PreviousHashMismatch`. Do not edit the files by hand. Preserve the whole chain if you are collecting evidence. The CLI also exposes `audit stats --since 24h`, but the broker does not implement the `audit.stats` handler at this commit; it currently returns `METHOD_NOT_AVAILABLE` and exit 4. It is scheduled for task 25.
+A successful `verify` returns an object with `entries` and `files`. Failure exits non-zero and names the first bad sequence and reason, such as `HashMismatch`, `SignatureInvalid`, `SequenceGap`, or `PreviousHashMismatch`. Do not edit the files by hand. Preserve the whole chain if you are collecting evidence. `keyferryx audit stats --since 24h --json` now verifies the chain and reports windowed counts (approvals, denials by reason, revocations, active lease issues, top principals and items) as JSON; it never includes secret values or lease tokens. The `audit.stats` owner method is absent from the agent surface and returns `METHOD_NOT_AVAILABLE` there.
 
 See [docs/threat-model.md](docs/threat-model.md) for attacker models and residual risks.

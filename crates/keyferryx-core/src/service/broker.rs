@@ -733,6 +733,9 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "owner_policy_apply"
             | "session.mint"
             | "session.revoke"
+            | "audit.stats"
+            | "audit.tail"
+            | "audit.verify"
     )
 }
 

@@ -3,10 +3,12 @@
 //! Append takes `&WriterGuard`, so code without a live writer lock cannot compile.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::Write,
     num::NonZeroU64,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -149,6 +151,33 @@ pub struct VerifySummary {
     pub files: u64,
 }
 
+/// Error parsing a statistics window.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("invalid audit stats window {0}")]
+pub struct StatsWindowError(String);
+
+/// One key and its count in a ranked statistics list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CountEntry {
+    pub key: String,
+    pub count: usize,
+}
+
+/// Aggregate counts over one verified time window.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AuditStats {
+    pub window_seconds: u64,
+    pub total_events: usize,
+    pub approvals: usize,
+    pub denials: usize,
+    pub denials_by_reason: BTreeMap<String, usize>,
+    pub revocations: usize,
+    pub active_leases_issued: usize,
+    pub top_principals: Vec<CountEntry>,
+    pub top_items: Vec<CountEntry>,
+    pub chain_verified: bool,
+}
+
 /// Single-writer acquisition API: [`WriterLock::acquire`] returns a [`WriterGuard`].
 #[derive(Debug, Default)]
 pub struct WriterLock;
@@ -259,6 +288,19 @@ impl Audit {
     /// # Errors
     /// Returns [`AuditError::NotWriter`] without ownership and I/O errors on failure.
     pub fn append(&self, guard: &WriterGuard, record: &Record) -> Result<(), AuditError> {
+        self.append_at(guard, now_secs()?, record)
+    }
+
+    /// Appends one event with an explicit UNIX timestamp in seconds.
+    ///
+    /// # Errors
+    /// Returns [`AuditError::NotWriter`] without ownership and I/O errors on failure.
+    pub fn append_at(
+        &self,
+        guard: &WriterGuard,
+        ts: u64,
+        record: &Record,
+    ) -> Result<(), AuditError> {
         if guard.home != self.home {
             return Err(AuditError::NotWriter);
         }
@@ -267,15 +309,18 @@ impl Audit {
         let prev_hash = last
             .as_ref()
             .map_or_else(|| "00".repeat(32), |entry| entry.digest());
-        let entry = self.sign(&NewEntry {
-            seq,
-            prev_hash,
-            writer_epoch: guard.epoch(),
-            record,
-        })?;
+        let entry = self.sign(
+            &NewEntry {
+                seq,
+                prev_hash,
+                writer_epoch: guard.epoch(),
+                record,
+            },
+            ts,
+        )?;
         let line = format!(
             "{}\n",
-            String::from_utf8(entry.unsigned_bytes()).map_err(|_| AuditError::Malformed)?
+            serde_json::to_string(&entry).map_err(|_| AuditError::Malformed)?
         );
         let should_rotate = self
             .last()?
@@ -289,6 +334,79 @@ impl Audit {
         file.write_all(line.as_bytes())?;
         file.sync_all()?;
         Ok(())
+    }
+
+    /// Aggregates verified entries inside `[now - window, now]`.
+    ///
+    /// # Errors
+    /// Returns [`AuditError::Verify`] for a broken chain or I/O errors.
+    pub fn stats(&self, window_seconds: u64) -> Result<AuditStats, AuditError> {
+        self.verify()?;
+        let now = now_secs()?;
+        let earliest = now.saturating_sub(window_seconds);
+        let entries = self.entries()?;
+        let mut stats = AuditStats {
+            window_seconds,
+            total_events: 0,
+            approvals: 0,
+            denials: 0,
+            denials_by_reason: BTreeMap::new(),
+            revocations: 0,
+            active_leases_issued: 0,
+            top_principals: Vec::new(),
+            top_items: Vec::new(),
+            chain_verified: true,
+        };
+        let mut principals: BTreeMap<String, usize> = BTreeMap::new();
+        let mut items: BTreeMap<String, usize> = BTreeMap::new();
+        let mut issued_in_window: Vec<String> = Vec::new();
+        for entry in &entries {
+            if entry.ts < earliest || entry.ts > now {
+                continue;
+            }
+            stats.total_events += 1;
+            if let Some(principal) = &entry.principal {
+                *principals.entry(principal.clone()).or_default() += 1;
+            }
+            if let Some(item) = &entry.item_id {
+                *items.entry(item.clone()).or_default() += 1;
+            }
+            match entry.event.as_str() {
+                "approved" => stats.approvals += 1,
+                "lease_denied" | "rejected" => {
+                    stats.denials += 1;
+                    let reason = denial_reason(entry);
+                    *stats.denials_by_reason.entry(reason).or_default() += 1;
+                }
+                "revoked" => stats.revocations += 1,
+                "lease_issued" => {
+                    if let Some(lease) = &entry.lease_id {
+                        issued_in_window.push(lease.clone());
+                    }
+                }
+                "lease_used" | "item_added" | "item_updated" | "item_deleted" | "device_added"
+                | "device_revoked" | "policy_applied" | "policy_integrity" | "broker_started"
+                | "broker_stopped" => {}
+                _ => {}
+            }
+        }
+        let used_leases = entries
+            .iter()
+            .filter_map(|entry| {
+                if entry.event == "lease_used" {
+                    entry.lease_id.clone()
+                } else {
+                    None
+                }
+            })
+            .collect::<BTreeSet<_>>();
+        stats.active_leases_issued = issued_in_window
+            .into_iter()
+            .filter(|lease| !used_leases.contains(lease))
+            .count();
+        stats.top_principals = top_counts(&principals);
+        stats.top_items = top_counts(&items);
+        Ok(stats)
     }
 
     /// Walks every file and returns the first bad sequence, or a summary.
@@ -342,11 +460,18 @@ impl Audit {
         Ok(VerifySummary { entries, files })
     }
 
-    fn sign(&self, entry: &NewEntry<'_>) -> Result<Entry, AuditError> {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| AuditError::Malformed)?
-            .as_secs();
+    fn entries(&self) -> Result<Vec<Entry>, AuditError> {
+        let mut entries = Vec::new();
+        for path in self.paths()? {
+            let text = fs::read_to_string(path)?;
+            for line in text.lines() {
+                entries.push(serde_json::from_str(line)?);
+            }
+        }
+        Ok(entries)
+    }
+
+    fn sign(&self, entry: &NewEntry<'_>, ts: u64) -> Result<Entry, AuditError> {
         let mut signed = Entry {
             seq: entry.seq,
             ts,
@@ -432,6 +557,63 @@ impl Audit {
         let text = fs::read_to_string(path)?;
         Ok(text.lines().last().map(serde_json::from_str).transpose()?)
     }
+}
+
+/// Parses a duration such as `1h`, `7d`, or a count of seconds.
+///
+/// # Errors
+/// Returns [`StatsWindowError`] for an empty, malformed, or overflowing value.
+pub fn parse_stats_window(text: &str) -> Result<u64, StatsWindowError> {
+    let split = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let amount = digits
+        .parse::<u64>()
+        .map_err(|_| StatsWindowError(text.to_owned()))?;
+    let multiplier = match unit {
+        "s" | "" => 1_u64,
+        "m" => 60_u64,
+        "h" => 3_600_u64,
+        "d" => 86_400_u64,
+        _ => return Err(StatsWindowError(text.to_owned())),
+    };
+    amount
+        .checked_mul(multiplier)
+        .ok_or_else(|| StatsWindowError(text.to_owned()))
+}
+
+fn now_secs() -> Result<u64, AuditError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| AuditError::Malformed)
+        .map(|duration| duration.as_secs())
+}
+
+fn denial_reason(entry: &Entry) -> String {
+    entry
+        .purpose_kind
+        .clone()
+        .or_else(|| entry.approver.clone())
+        .unwrap_or_else(|| "unspecified".to_owned())
+}
+
+fn top_counts(counts: &BTreeMap<String, usize>) -> Vec<CountEntry> {
+    let mut ranked: Vec<CountEntry> = counts
+        .iter()
+        .map(|(key, &count)| CountEntry {
+            key: key.clone(),
+            count,
+        })
+        .collect();
+    ranked.sort_unstable_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.key.cmp(&right.key))
+    });
+    ranked.truncate(10);
+    ranked
 }
 
 fn hex(bytes: &[u8]) -> String {

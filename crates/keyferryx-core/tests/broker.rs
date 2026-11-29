@@ -531,6 +531,7 @@ async fn agent_surface_hides_owner_methods_and_secrets() {
         .expect("listener tasks stop within bound");
     for method in [
         "approvals.list",
+        "audit.stats",
         "reveal",
         "policy.apply",
         "import",

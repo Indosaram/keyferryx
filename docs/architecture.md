@@ -38,7 +38,7 @@ The CLI resolves these in `keyferryx/src/cli/transport.rs`: `SocketTransport` ch
 The split is enforced in dispatch:
 
 - Agent: `hello`, `status`, `list_items`, `agent.register`, `request_lease`, `exec`, `http_request`, `lease_status`, `revoke_own`.
-- Owner dispatch today: `approvals.list`, `approvals.decide`, `item.add`, `item.update`, `item.delete`, `reveal`, `policy.apply`, `policy.show`, `revoke`, `audit.tail`, `audit.verify`. `import`, `devices`, `owner_items_list`, `status`, and `audit.stats` are called by the CLI but have no broker handler in this commit.
+- Owner dispatch today: `approvals.list`, `approvals.decide`, `item.add`, `item.update`, `item.delete`, `reveal`, `policy.apply`, `policy.show`, `revoke`, `audit.tail`, `audit.verify`, `audit.stats`. `import`, `devices`, `owner_items_list`, and `status` are called by the CLI but have no broker handler in this commit.
 - Owner names are explicitly listed in `is_forbidden_agent_method` and return `METHOD_NOT_AVAILABLE` on the agent surface.
 
 On Windows there are no Unix sockets. The broker binds loopback TCP ports 27741 for agent and 27742 for owner and writes `<home>/agent.port` and `<home>/owner.port` with a fresh 32-byte hex transport token. The client reads the token file, sends `hello` with `transport_token` first, and the broker compares it in constant time. Each new daemon start writes a new token.
@@ -58,7 +58,7 @@ TTL is 1 second to 24 hours. Default is 3600 seconds. Policy defaults to 10 uses
 
 Each `audit.jsonl` line is a JSON entry with sequence, timestamp, device id, writer epoch, event, optional metadata, `prev_hash`, and an Ed25519 signature over the SHA-256 of the unsigned entry. `Audit::verify` walks all rotated files, checks sequence continuity, previous hash, and signature, and returns `VerifySummary { entries, files }`. The chain records lease issue, use, denial, approval, rejection, revocation, item changes, policy changes, broker start and stop, and no secret values.
 
-`keyferryx audit verify` and `audit tail --n <count>` (default 50) read this chain through the owner socket. The CLI also exposes `audit stats --since <duration>`, but the broker does not implement the `audit.stats` handler at this commit; the command currently returns `METHOD_NOT_AVAILABLE` and exit 4. It is scheduled for task 25.
+`keyferryx audit verify` and `audit tail --n <count>` (default 50) read this chain through the owner socket. `keyferryx audit stats --since <duration> --json` verifies the chain, then aggregates events whose timestamp falls in `[now - duration, now]`. The owner handler accepts `1h`, `24h`, `7d`, `30d`, or a bare integer number of seconds; an invalid value is `BAD_REQUEST`. Stats contain counts and ranked metadata only: no secret values, raw tokens, or lease token strings are included. The agent surface rejects `audit.stats` with `METHOD_NOT_AVAILABLE`.
 
 ## Ferryx daemon embedding and rolling handover
 

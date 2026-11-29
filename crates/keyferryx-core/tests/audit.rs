@@ -1,7 +1,9 @@
 use std::{fs, num::NonZeroU64, path::Path, process::Command};
 
 use keyferryx_core::{
-    audit::{Audit, AuditError, Event, Record, VerifyReason, WriterLock},
+    audit::{
+        parse_stats_window, Audit, AuditError, CountEntry, Event, Record, VerifyReason, WriterLock,
+    },
     identity::{load_for_broker, DeviceId, Identity, MemoryStore},
 };
 
@@ -16,6 +18,17 @@ fn record() -> Record {
         item_id: Some("item-1".into()),
         lease_id: Some("lease-1".into()),
         purpose_kind: None,
+        approver: None,
+    }
+}
+
+fn event(event: Event, principal: &str, item: Option<&str>, reason: Option<&str>) -> Record {
+    Record {
+        event,
+        principal: principal.to_owned(),
+        item_id: item.map(str::to_owned),
+        lease_id: None,
+        purpose_kind: reason.map(str::to_owned),
         approver: None,
     }
 }
@@ -289,4 +302,161 @@ fn writer_lock_is_busy_when_another_process_holds_it() {
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
     );
+}
+
+#[test]
+fn stats_count_events_only_inside_the_window() {
+    // Given: approvals, denials with distinct reasons, leases, and revocations across windows.
+    let home = tempfile::tempdir().unwrap();
+    let id = identity();
+    let guard = WriterLock::acquire(home.path()).unwrap();
+    let audit = Audit::open(home.path(), &id, NonZeroU64::new(u64::MAX).unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let recent = now.saturating_sub(60);
+    let old = now.saturating_sub(7_200);
+    let mut lease_active = event(Event::LeaseIssued, "agent-a", Some("item-1"), None);
+    lease_active.lease_id = Some("lease-active-KFX-CANARY-7f3a9".into());
+    let mut lease_done = event(Event::LeaseIssued, "agent-a", Some("item-1"), None);
+    lease_done.lease_id = Some("lease-used".into());
+    let mut lease_use = event(Event::LeaseUsed, "agent-a", Some("item-1"), None);
+    lease_use.lease_id = Some("lease-used".into());
+    let mut old_lease = event(Event::LeaseIssued, "old-agent", Some("old-item"), None);
+    old_lease.lease_id = Some("lease-old".into());
+    let mut approved = event(Event::Approved, "agent-a", None, None);
+    approved.approver = Some("KFX-CANARY-7f3a9".into());
+    let mut fixture = vec![
+        (recent, approved),
+        (recent, lease_active),
+        (recent, lease_done),
+        (recent, lease_use),
+        (
+            recent,
+            event(Event::LeaseDenied, "agent-a", Some("item-1"), Some("policy")),
+        ),
+        (
+            recent,
+            event(Event::LeaseDenied, "agent-b", Some("item-2"), Some("host")),
+        ),
+        (recent, event(Event::Revoked, "agent-b", None, None)),
+        (old, old_lease),
+        (
+            old,
+            event(Event::LeaseDenied, "old-agent", Some("old-item"), Some("old-reason")),
+        ),
+    ];
+    fixture.sort_by_key(|(ts, _)| *ts);
+    for (ts, record) in fixture {
+        audit.append_at(&guard, ts, &record).unwrap();
+    }
+    // When
+    let stats = audit.stats(3_600).unwrap();
+    let serialized = serde_json::to_string(&stats).unwrap();
+    // Then
+    assert_eq!(stats.window_seconds, 3_600);
+    assert_eq!(stats.total_events, 7);
+    assert_eq!(stats.approvals, 1);
+    assert_eq!(stats.denials, 2);
+    assert_eq!(stats.revocations, 1);
+    assert_eq!(stats.active_leases_issued, 1);
+    assert_eq!(stats.denials_by_reason["policy"], 1);
+    assert_eq!(stats.denials_by_reason["host"], 1);
+    assert!(!stats.denials_by_reason.contains_key("old-reason"));
+    assert_eq!(stats.top_principals[0].key, "agent-a");
+    assert_eq!(stats.top_items[0].key, "item-1");
+    assert!(stats.chain_verified);
+    assert!(!serialized.contains("KFX-CANARY-7f3a9"));
+}
+
+#[test]
+fn stats_ranks_top_counts_by_count_then_key() {
+    // Given: equal counts for two principals and a higher count for a third.
+    let home = tempfile::tempdir().unwrap();
+    let id = identity();
+    let guard = WriterLock::acquire(home.path()).unwrap();
+    let audit = Audit::open(home.path(), &id, NonZeroU64::new(u64::MAX).unwrap()).unwrap();
+    for (principal, item) in [
+        ("z", "item-b"),
+        ("a", "item-a"),
+        ("top", "item-b"),
+        ("top", "item-a"),
+        ("top", "item-a"),
+    ] {
+        let mut record = event(Event::Approved, principal, Some(item), None);
+        record.approver = Some("KFX-CANARY-7f3a9".into());
+        audit.append(&guard, &record).unwrap();
+    }
+    // When
+    let stats = audit.stats(3_600).unwrap();
+    // Then
+    assert_eq!(
+        stats.top_principals,
+        vec![
+            CountEntry {
+                key: "top".into(),
+                count: 3,
+            },
+            CountEntry {
+                key: "a".into(),
+                count: 1,
+            },
+            CountEntry {
+                key: "z".into(),
+                count: 1,
+            },
+        ]
+    );
+    assert_eq!(
+        stats.top_items,
+        vec![
+            CountEntry {
+                key: "item-a".into(),
+                count: 3,
+            },
+            CountEntry {
+                key: "item-b".into(),
+                count: 2,
+            },
+        ]
+    );
+    assert!(!serde_json::to_string(&stats)
+        .unwrap()
+        .contains("KFX-CANARY-7f3a9"));
+}
+
+#[test]
+fn stats_report_zero_counts_for_an_empty_chain() {
+    // Given an empty audit home.
+    let home = tempfile::tempdir().unwrap();
+    let id = identity();
+    let audit = Audit::open(home.path(), &id, NonZeroU64::new(u64::MAX).unwrap()).unwrap();
+    // When
+    let stats = audit.stats(3_600).unwrap();
+    // Then
+    assert_eq!(stats.total_events, 0);
+    assert!(stats.denials_by_reason.is_empty());
+    assert!(stats.top_principals.is_empty());
+    assert!(stats.top_items.is_empty());
+    assert!(stats.chain_verified);
+}
+
+#[test]
+fn stats_reject_an_invalid_window() {
+    // Given an unsupported duration string.
+    // When
+    let result = parse_stats_window("24x");
+    // Then
+    assert!(result.is_err());
+}
+
+#[test]
+fn stats_parse_the_supported_duration_forms() {
+    // Given the documented duration forms.
+    // When / Then
+    assert_eq!(parse_stats_window("1h"), Ok(3_600));
+    assert_eq!(parse_stats_window("7d"), Ok(604_800));
+    assert_eq!(parse_stats_window("30d"), Ok(2_592_000));
+    assert_eq!(parse_stats_window("120"), Ok(120));
 }

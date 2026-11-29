@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use keyferryx::mcp::{run_stdio, McpAgentClient};
 use keyferryx_core::identity::{DeviceId, FileStore};
-use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
+use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
 use rmcp::handler::client::ClientHandler;
 use rmcp::model::{CallToolRequestParams, ClientConfig};
-use rmcp::{ClientServiceExt, ServiceExt};
+use rmcp::ServiceExt;
 use serde_json::{json, Value};
 use tokio::io::{duplex, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
@@ -125,9 +125,9 @@ action = "deny"
         item_id
     }
 
-    async fn shutdown(self) {
+    async fn shutdown(mut self) {
         self.broker.shutdown().await.expect("broker shutdown");
-        timeout(self.tasks).await;
+        keyferryx_core::service::stop_all(self.tasks).await;
     }
 }
 
@@ -238,7 +238,6 @@ async fn tools_list_exposes_exactly_seven_agent_tools() {
     let tools = timeout(client.peer().list_tools(None))
         .await
         .expect("tools/list")
-        .expect("tools/list result")
         .tools;
     // Then: no owner or value-returning tool is present.
     let mut names: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
@@ -280,8 +279,7 @@ async fn list_items_returns_metadata_without_canary() {
             .call_tool(CallToolRequestParams::new("list_items")),
     )
     .await
-    .expect("call within bound")
-    .expect("list_items result");
+    .expect("call within bound");
     // Then: the response carries summaries and zero canary occurrences.
     let wire = serde_json::to_string(&result).expect("serialize response");
     assert!(wire.contains("item-11111111-1111-4111-8111-111111111111"));
@@ -307,8 +305,7 @@ async fn browser_fill_login_is_rejected_when_broker_lacks_capability() {
         ),
     )
     .await
-    .expect("call within bound")
-    .expect("tool result");
+    .expect("call within bound");
     // Then: it is a tool error naming the Ferryx-only capability.
     assert_eq!(result.is_error, Some(true));
     let wire = serde_json::to_string(&result).expect("serialize response");
@@ -341,8 +338,7 @@ async fn request_access_on_deny_item_reports_reason_without_canary() {
         ),
     )
     .await
-    .expect("call within bound")
-    .expect("tool result");
+    .expect("call within bound");
     // Then: a caller-visible error is returned and no secret leaks.
     assert_eq!(result.is_error, Some(true));
     let wire = serde_json::to_string(&result).expect("serialize response");

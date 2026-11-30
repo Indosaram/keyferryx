@@ -11,13 +11,18 @@ use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use crate::audit::Event;
-use crate::lease::{revoke_lease, revoke_principal, Purpose};
+use crate::lease::{
+    revoke_lease, revoke_principal, verify as verify_lease, verify_readonly, Purpose,
+};
 use crate::policy::PolicyDecision;
 
-use super::broker::{is_forbidden_agent_method, parse_item_id, parse_purpose, Broker, BrokerError};
+use super::broker::{
+    is_forbidden_agent_method, now_secs, parse_item_id, parse_purpose, secret_from, Broker,
+    BrokerError,
+};
 use super::protocol::{
-    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseStatus, Principal,
-    Reply, Status,
+    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseGrant, LeaseStatus,
+    Principal, Reply, Status, WirePurpose,
 };
 #[cfg(unix)]
 use super::transport::read_frame;
@@ -33,6 +38,7 @@ pub enum AgentMethod {
     RequestLease,
     Exec,
     HttpRequest,
+    BrowserFill,
     LeaseStatus,
     RevokeOwn,
     NotImplemented,
@@ -55,7 +61,7 @@ impl AgentMethod {
             "lease_status" => Self::LeaseStatus,
             "revoke_own" => Self::RevokeOwn,
             "http_request" => Self::HttpRequest,
-            "browser_fill" => Self::Unsupported,
+            "browser_fill" => Self::BrowserFill,
             _ if is_forbidden_agent_method(method) => Self::Forbidden,
             _ => Self::Unknown,
         }
@@ -82,6 +88,7 @@ pub async fn dispatch(
         AgentMethod::HttpRequest => {
             super::http::execute(broker, principal.as_str(), &request.params).await
         }
+        AgentMethod::BrowserFill => browser_fill(broker, principal, &request.params).await,
         AgentMethod::LeaseStatus => lease_status(broker, principal, &request.params).await,
         AgentMethod::RevokeOwn => revoke_own(broker, principal, &request.params).await,
         AgentMethod::NotImplemented => Err(BrokerError::NotImplemented),
@@ -118,9 +125,21 @@ async fn hello(
         }
         _ => Principal::Anonymous,
     };
+    let mut capabilities = vec![
+        "status",
+        "list_items",
+        "agent.register",
+        "request_lease",
+        "exec",
+        "lease_status",
+        "revoke_own",
+    ];
+    if broker.browser_fill_handler().is_some() {
+        capabilities.push("browserFill");
+    }
     Ok(json!({
         "principal": principal.as_str(),
-        "capabilities": ["status", "list_items", "agent.register", "request_lease", "exec", "lease_status", "revoke_own"],
+        "capabilities": capabilities,
         "version": "v1"
     }))
 }
@@ -131,6 +150,7 @@ async fn status(broker: &Arc<Broker>) -> Result<Value, BrokerError> {
         device_id: broker.device_id().to_string(),
         writer_epoch: broker.writer_epoch(),
         pending_approvals: broker.pending_approvals()?,
+        acl_degraded: broker.acl_degraded(),
     })?)
 }
 
@@ -306,6 +326,222 @@ async fn lease_status(
         expired: meta.expires_at <= now,
         uses: leases.uses(&lease_id),
     })?)
+}
+
+async fn browser_fill(
+    broker: &Arc<Broker>,
+    principal: &Principal,
+    params: &Value,
+) -> Result<Value, BrokerError> {
+    let handler = broker
+        .browser_fill_handler()
+        .ok_or(BrokerError::Unsupported)?;
+    let identity = principal.as_str().to_owned();
+    let item_id = parse_item_id(
+        params
+            .get("item")
+            .ok_or_else(|| BrokerError::BadRequest("item is required".to_owned()))?,
+    )?;
+    let tab = params
+        .get("tab")
+        .and_then(Value::as_str)
+        .filter(|tab| !tab.trim().is_empty())
+        .ok_or_else(|| BrokerError::BadRequest("tab is required".to_owned()))?
+        .to_owned();
+    let stored = broker.store()?.get(&item_id)?;
+    let origin = handler.resolve_tab_origin(&tab).await?;
+    if let Some(item_origin) = stored.item.origin.as_deref() {
+        if !origin_allowed(item_origin, &origin) {
+            broker.record_denied(
+                Event::LeaseDenied,
+                &identity,
+                Some(item_id.clone()),
+                None,
+                "origin_mismatch",
+            )?;
+            return Err(BrokerError::Denied);
+        }
+    }
+    let purpose = Purpose::BrowserFill {
+        origin: origin.clone(),
+    };
+    let token = params.get("lease_token").and_then(Value::as_str);
+    let grant = match token {
+        Some(token) => {
+            let mut store = broker.store()?;
+            let mut leases = broker.lease_state(&store)?;
+            let pending = verify_readonly(
+                token,
+                now_secs(),
+                broker.config.machine_id_ref(),
+                &identity,
+                &leases,
+            )?;
+            let leased_origin = match &pending.purpose {
+                Purpose::BrowserFill { origin } => origin.clone(),
+                _ => {
+                    broker.record_denied(
+                        Event::LeaseDenied,
+                        &identity,
+                        Some(item_id.clone()),
+                        Some(pending.lease_id),
+                        "wrong_purpose",
+                    )?;
+                    return Err(BrokerError::Denied);
+                }
+            };
+            if leased_origin != origin
+                || pending.item_id.to_string() != String::from(item_id.clone())
+            {
+                broker.record_denied(
+                    Event::LeaseDenied,
+                    &identity,
+                    Some(item_id.clone()),
+                    Some(pending.lease_id),
+                    "origin_mismatch",
+                )?;
+                return Err(BrokerError::Denied);
+            }
+            verify_lease(
+                token,
+                now_secs(),
+                broker.config.machine_id_ref(),
+                &identity,
+                &mut leases,
+            )?;
+            let epoch = leases.state_epoch();
+            crate::lease::sync_epoch_anchor(&mut store, epoch)?;
+            LeaseGrant {
+                lease_id: pending.lease_id,
+                token: token.to_owned(),
+                expires_at: pending.expires_at,
+            }
+        }
+        None => {
+            let reason = params
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("agent browser fill")
+                .to_owned();
+            let decision = broker.evaluate(&identity, &item_id, &purpose)?;
+            let (ttl, max_uses) = match decision {
+                PolicyDecision::Deny { .. } => {
+                    broker.record_denied(
+                        Event::LeaseDenied,
+                        &identity,
+                        Some(item_id.clone()),
+                        None,
+                        "policy_deny",
+                    )?;
+                    return Err(BrokerError::Denied);
+                }
+                PolicyDecision::Allow { ttl, max_uses } => (ttl, max_uses),
+                PolicyDecision::Ask { ttl, max_uses, .. } => (ttl, max_uses),
+            };
+            let context = super::broker::LeaseContext {
+                item_id: item_id.clone(),
+                principal: identity.clone(),
+                purpose: purpose.clone(),
+                max_uses,
+                ttl,
+            };
+            let info = ApprovalInfo {
+                id: Uuid::new_v4(),
+                kind: ApprovalKind::Lease {
+                    item_id: item_id.clone(),
+                    purpose: WirePurpose::BrowserFill {
+                        origin: origin.clone(),
+                    },
+                    reason,
+                },
+                principal: identity.clone(),
+                item_id: Some(item_id.clone()),
+                requested_ttl: ttl.as_secs(),
+                requested_uses: max_uses,
+                exec_details: None,
+            };
+            let outcome = match decision {
+                PolicyDecision::Allow { .. } => broker
+                    .issue_lease(&context, context.ttl, context.max_uses)
+                    .map(ApprovalOutcome::Lease)?,
+                PolicyDecision::Ask { .. } => {
+                    broker.await_approval(info, Some(context.clone())).await?
+                }
+                PolicyDecision::Deny { .. } => return Err(BrokerError::Denied),
+            };
+            match outcome {
+                ApprovalOutcome::Lease(grant) => grant,
+                ApprovalOutcome::Rejected { timeout } => {
+                    return Err(BrokerError::Rejected { timeout })
+                }
+                ApprovalOutcome::Register { .. } => {
+                    return Err(BrokerError::Transport("wrong approval outcome".into()))
+                }
+            }
+        }
+    };
+    let secret = secret_from(stored.item.secret);
+    let title = stored.item.title.clone();
+    let username = stored
+        .item
+        .username
+        .as_ref()
+        .map(|value| value.expose_secret().to_owned());
+    let outcome = handler
+        .execute_fill(super::broker::BrowserFillRequest {
+            principal: identity.clone(),
+            item_id: item_id.clone(),
+            title,
+            username,
+            secret,
+            origin: origin.clone(),
+            tab,
+            lease_id: grant.lease_id,
+        })
+        .await;
+    let result = match outcome {
+        Ok(result) => result,
+        Err(error) => {
+            broker.record_denied(
+                Event::LeaseDenied,
+                &identity,
+                Some(item_id.clone()),
+                Some(grant.lease_id),
+                "browser_fill_failed",
+            )?;
+            return Err(error);
+        }
+    };
+    broker.record(
+        Event::LeaseUsed,
+        &identity,
+        Some(item_id.clone()),
+        Some(grant.lease_id),
+        Some("browser".to_owned()),
+        None,
+    )?;
+    Ok(json!({
+        "ok": true,
+        "lease_id": grant.lease_id,
+        "item_id": item_id,
+        "origin": origin,
+        "result": result,
+    }))
+}
+
+/// True when `origin` equals `item_origin` or shares a wildcard suffix match.
+fn origin_allowed(item_origin: &str, origin: &str) -> bool {
+    if item_origin == origin {
+        return true;
+    }
+    match item_origin.strip_prefix("*.") {
+        Some(suffix) => origin
+            .split_once("://")
+            .map_or(origin, |(_, host)| host)
+            .strip_suffix(suffix)
+            .is_some_and(|prefix| prefix.ends_with('.') || prefix.is_empty()),
+        None => false,
+    }
 }
 
 async fn revoke_own(

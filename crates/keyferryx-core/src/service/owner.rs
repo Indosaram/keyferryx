@@ -24,7 +24,9 @@ use crate::store::{Item, ItemId, ItemKind, SecretString};
 
 use super::agent::resolve_approval;
 use super::broker::{confirmation_method, secret_from, Broker, BrokerError, LeaseContext};
-use super::protocol::{ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, Reply};
+use super::protocol::{
+    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, ItemSummary, Reply,
+};
 
 /// Target accepted by the emergency revoke operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -203,6 +205,26 @@ impl Broker {
         }
     }
 
+    /// Lists live item metadata only; secrets are never decrypted for the reply.
+    ///
+    /// # Errors
+    /// Returns store or integrity failures.
+    pub fn owner_items_list(&self) -> Result<Vec<ItemSummary>, BrokerError> {
+        Ok(self
+            .store()?
+            .list()?
+            .into_iter()
+            .map(|summary| ItemSummary {
+                id: summary.id,
+                kind: summary.kind,
+                title: summary.title,
+                tags: summary.tags,
+                origin: summary.origin,
+                version: summary.version.value(),
+            })
+            .collect())
+    }
+
     /// Adds one encrypted item after a broker-side presence confirmation.
     ///
     /// # Errors
@@ -212,6 +234,9 @@ impl Broker {
         let id = input.id.clone().unwrap_or_default();
         let item = build_item(id.clone(), input);
         let mut store = self.store()?;
+        if input.id.is_some() && store.get(&id).is_ok() {
+            return Err(BrokerError::Store(crate::store::StoreError::AlreadyExists));
+        }
         store.add(&item)?;
         self.record(
             Event::ItemAdded,
@@ -550,6 +575,7 @@ pub async fn dispatch_owner(
     let params = &request.params;
     match request.method.as_str() {
         "approvals.list" => Ok(serde_json::to_value(broker.owner_approvals_list()?)?),
+        "items.list" | "owner_items_list" => Ok(serde_json::to_value(broker.owner_items_list()?)?),
         "decide" | "approvals.decide" => {
             let id = parse_uuid(params, "approval_id")?;
             let approve = params

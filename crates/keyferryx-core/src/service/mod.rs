@@ -16,7 +16,9 @@ pub mod server;
 pub mod transport;
 
 pub use agent::AgentMethod;
-pub use broker::{Broker, BrokerConfig, BrokerError};
+pub use broker::{
+    Broker, BrokerConfig, BrokerError, BrowserFillFuture, BrowserFillHandler, BrowserFillRequest,
+};
 pub use identity_broker::{device_id, identity_store};
 pub use protocol::{Envelope, ErrorBody, Principal, Reply};
 pub use server::{default_endpoints, start_all, stop_all};

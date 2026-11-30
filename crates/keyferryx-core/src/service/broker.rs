@@ -1,7 +1,9 @@
 //! Broker lifecycle, shared state, and the synchronous core used by both surfaces.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -134,6 +136,70 @@ impl From<ImportError> for BrokerError {
     }
 }
 
+/// One brokered browser credential fill, bound to a live tab origin.
+///
+/// The secret is moved in only after policy, approval, presence and lease checks
+/// have succeeded inside the broker, and it is wiped when this request drops.
+pub struct BrowserFillRequest {
+    /// Broker-assigned principal that requested the fill.
+    pub principal: String,
+    /// Item whose secret is being filled.
+    pub item_id: ItemId,
+    /// Display title for the fill prompt.
+    pub title: String,
+    /// Optional username filled alongside the secret.
+    pub username: Option<String>,
+    /// Decrypted secret; never logged and never returned to the agent.
+    pub secret: Zeroizing<String>,
+    /// Live origin resolved for `tab`.
+    pub origin: String,
+    /// Browser tab identifier supplied by the agent.
+    pub tab: String,
+    /// Lease that authorized this fill.
+    pub lease_id: Uuid,
+}
+
+impl std::fmt::Debug for BrowserFillRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserFillRequest")
+            .field("principal", &self.principal)
+            .field("item_id", &self.item_id)
+            .field("title", &self.title)
+            .field("username", &self.username)
+            .field("secret", &"[REDACTED]")
+            .field("origin", &self.origin)
+            .field("tab", &self.tab)
+            .field("lease_id", &self.lease_id)
+            .finish()
+    }
+}
+
+/// Boxed future returned by a [`BrowserFillHandler`] method.
+pub type BrowserFillFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BrokerError>> + Send + 'a>>;
+
+/// Host hook that resolves browser tabs and performs one credential fill.
+///
+/// The broker runs every authorization check itself and only then hands the
+/// secret to [`BrowserFillHandler::execute_fill`]. A broker with no handler
+/// keeps `browser_fill` unsupported and never advertises `browserFill`.
+pub trait BrowserFillHandler: Send + Sync {
+    /// Resolves the live origin of `tab`, or refuses the fill.
+    ///
+    /// # Errors
+    /// Returns a transport-level refusal when the tab cannot be resolved.
+    fn resolve_tab_origin<'a>(&'a self, tab: &'a str) -> BrowserFillFuture<'a, String>;
+
+    /// Performs the fill and returns metadata-only result details.
+    ///
+    /// # Errors
+    /// Returns a transport-level refusal when the fill fails.
+    fn execute_fill<'a>(
+        &'a self,
+        request: BrowserFillRequest,
+    ) -> BrowserFillFuture<'a, serde_json::Value>;
+}
+
 /// Configuration supplied by the host; timeouts are injectable for tests.
 pub struct BrokerConfig {
     home: PathBuf,
@@ -142,6 +208,8 @@ pub struct BrokerConfig {
     approval_timeout: Duration,
     pub(crate) presence_timeout: Duration,
     machine_id: String,
+    browser_fill_handler: Option<Arc<dyn BrowserFillHandler>>,
+    acl_degraded: bool,
 }
 
 impl BrokerConfig {
@@ -152,6 +220,10 @@ impl BrokerConfig {
         device_id: DeviceId,
         identity_store: Arc<dyn IdentityStore + Send + Sync>,
     ) -> Self {
+        let acl_degraded = crate::identity::acl_strength(&home)
+            .ok()
+            .flatten()
+            .is_some_and(crate::identity::AclStrength::is_degraded);
         Self {
             home,
             device_id,
@@ -159,6 +231,8 @@ impl BrokerConfig {
             approval_timeout: DEFAULT_APPROVAL_TIMEOUT,
             presence_timeout: DEFAULT_PRESENCE_TIMEOUT,
             machine_id: machine_id(),
+            browser_fill_handler: None,
+            acl_degraded,
         }
     }
 
@@ -186,6 +260,20 @@ impl BrokerConfig {
     #[must_use]
     pub fn machine_id(mut self, machine_id: String) -> Self {
         self.machine_id = machine_id;
+        self
+    }
+
+    /// Enables `browser_fill` on the agent surface with a host-provided handler.
+    #[must_use]
+    pub fn with_browser_fill_handler(mut self, handler: Arc<dyn BrowserFillHandler>) -> Self {
+        self.browser_fill_handler = Some(handler);
+        self
+    }
+
+    /// Reports that the identity keystore ACL could not be binary-scoped.
+    #[must_use]
+    pub const fn acl_degraded(mut self, degraded: bool) -> Self {
+        self.acl_degraded = degraded;
         self
     }
 
@@ -233,6 +321,8 @@ pub struct Broker {
     pub(crate) policy: Mutex<Policy>,
     pub(crate) policy_integrity: Option<PolicyIntegrityEvent>,
     pub(crate) approvals: Mutex<BTreeMap<Uuid, PendingApproval>>,
+    approvals_seq: watch::Sender<u64>,
+    acl_degraded: bool,
     transport_token: String,
     inflight: AtomicUsize,
     shutdown_tx: watch::Sender<bool>,
@@ -267,9 +357,11 @@ impl Broker {
         let (policy, integrity) = load_policy(&store, identity.verifying_key());
         let audit = Audit::open(&config.home, &identity, audit_rotation_bytes())?;
         let policy_integrity = integrity;
+        let acl_degraded = config.acl_degraded;
         let mut token = [0_u8; 32];
         random_fill(&mut token)?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (approvals_seq, _approvals_rx) = watch::channel(0_u64);
         let broker = Arc::new(Self {
             writer: Mutex::new(Some(writer)),
             home: config.home.clone(),
@@ -281,6 +373,8 @@ impl Broker {
             policy: Mutex::new(policy),
             policy_integrity,
             approvals: Mutex::new(BTreeMap::new()),
+            approvals_seq,
+            acl_degraded,
             transport_token: hex::encode(token),
             inflight: AtomicUsize::new(0),
             shutdown_tx,
@@ -293,6 +387,16 @@ impl Broker {
                 None,
                 None,
                 Some(event.to_string()),
+                None,
+            )?;
+        }
+        if acl_degraded {
+            broker.record(
+                Event::AclDegraded,
+                "broker",
+                None,
+                None,
+                Some("acl_default_fallback".to_owned()),
                 None,
             )?;
         }
@@ -365,10 +469,31 @@ impl Broker {
             .map_err(|_| BrokerError::Transport("approval mutex poisoned".to_owned()))
     }
 
+    /// Watch receiver that changes whenever an approval is added or resolved.
+    ///
+    /// The value is a monotonically advancing sequence number; callers only need
+    /// to notice that it changed.
+    #[must_use]
+    pub fn subscribe_approvals(&self) -> watch::Receiver<u64> {
+        self.approvals_seq.subscribe()
+    }
+
     /// Device id of the loaded broker identity.
     #[must_use]
     pub fn device_id(&self) -> DeviceId {
         self.identity.device_id()
+    }
+
+    /// Whether the host reported a fallback from the binary-scoped identity ACL.
+    #[must_use]
+    pub const fn acl_degraded(&self) -> bool {
+        self.acl_degraded
+    }
+
+    /// Host handler for `browser_fill`, when the host provided one.
+    #[must_use]
+    pub fn browser_fill_handler(&self) -> Option<Arc<dyn BrowserFillHandler>> {
+        self.config.browser_fill_handler.clone()
     }
 
     /// Counts one in-flight request; the guard decrements on drop.
@@ -381,7 +506,21 @@ impl Broker {
         home: &'a Path,
         identity: &'a Identity,
     ) -> Result<Store<'a>, BrokerError> {
-        Ok(Store::open(home, identity, &[identity.recipient()])?)
+        let probe = Store::open(home, identity, &[identity.recipient()])?;
+        let mut recipients = vec![identity.recipient()];
+        let mut seen = vec![identity.recipient().to_string()];
+        for device in probe.list_devices()? {
+            if device.revoked_at.is_some() {
+                continue;
+            }
+            let key = device.x25519_recipient.to_string();
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            recipients.push(device.x25519_recipient);
+        }
+        Ok(Store::open(home, identity, &recipients)?)
     }
 
     pub(crate) fn store(&self) -> Result<Store<'_>, BrokerError> {
@@ -429,7 +568,7 @@ impl Broker {
         purpose_kind: Option<String>,
         approver: Option<String>,
     ) -> Result<(), BrokerError> {
-        self.append_record(Record {
+        self.append_audit_record(Record {
             event,
             principal: principal.to_owned(),
             item_id: item_id.map(String::from),
@@ -448,7 +587,7 @@ impl Broker {
         lease_id: Option<Uuid>,
         denial_reason: &str,
     ) -> Result<(), BrokerError> {
-        self.append_record(Record {
+        self.append_audit_record(Record {
             event,
             principal: principal.to_owned(),
             item_id: item_id.map(String::from),
@@ -459,7 +598,11 @@ impl Broker {
         })
     }
 
-    fn append_record(&self, entry: Record) -> Result<(), BrokerError> {
+    /// Appends one audit record while holding this broker's writer lock.
+    ///
+    /// # Errors
+    /// Returns an audit or writer-lock failure.
+    pub fn append_audit_record(&self, record: Record) -> Result<(), BrokerError> {
         let guard = self
             .writer
             .lock()
@@ -467,7 +610,7 @@ impl Broker {
         let guard = guard
             .as_ref()
             .ok_or_else(|| BrokerError::Transport("writer lock released".to_owned()))?;
-        self.audit()?.append(guard, &entry)?;
+        self.audit()?.append(guard, &record)?;
         Ok(())
     }
 
@@ -632,14 +775,23 @@ impl Broker {
                 reply,
             },
         );
+        drop(approvals);
+        self.approvals_seq
+            .send_modify(|seq| *seq = seq.wrapping_add(1));
         Ok(())
     }
 
     pub(crate) fn take_pending(&self, id: Uuid) -> Result<Option<PendingApproval>, BrokerError> {
-        self.approvals
+        let taken = self
+            .approvals
             .lock()
             .map(|mut approvals| approvals.remove(&id))
-            .map_err(|_| BrokerError::Transport("approval mutex poisoned".to_owned()))
+            .map_err(|_| BrokerError::Transport("approval mutex poisoned".to_owned()))?;
+        if taken.is_some() {
+            self.approvals_seq
+                .send_modify(|seq| *seq = seq.wrapping_add(1));
+        }
+        Ok(taken)
     }
 
     pub(crate) async fn await_approval(
@@ -846,5 +998,103 @@ mod tests {
             }),
             "browser"
         );
+    }
+
+    #[test]
+    fn browser_fill_request_debug_redacts_the_secret() {
+        // Given
+        let request = BrowserFillRequest {
+            principal: "agent:test".to_owned(),
+            item_id: ItemId::try_from("11111111-1111-4111-8111-111111111111".to_owned())
+                .expect("item id"),
+            title: "mail".to_owned(),
+            username: Some("alice".to_owned()),
+            secret: Zeroizing::new("CANARY-secret-value".to_owned()),
+            origin: "https://mail.example".to_owned(),
+            tab: "tab-1".to_owned(),
+            lease_id: Uuid::nil(),
+        };
+        // When
+        let rendered = format!("{request:?}");
+        // Then
+        assert!(!rendered.contains("CANARY-secret-value"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("https://mail.example"));
+    }
+
+    #[test]
+    fn open_store_includes_only_active_device_recipients() {
+        // Given a broker identity with one enrolled and one revoked device.
+        let home = tempfile::tempdir().expect("temp home");
+        let identity = crate::identity::load_for_broker(
+            &crate::identity::MemoryStore::default(),
+            DeviceId::new(),
+        )
+        .expect("identity");
+        let active = crate::identity::load_for_broker(
+            &crate::identity::MemoryStore::default(),
+            DeviceId::new(),
+        )
+        .expect("active device");
+        let revoked = crate::identity::load_for_broker(
+            &crate::identity::MemoryStore::default(),
+            DeviceId::new(),
+        )
+        .expect("revoked device");
+        let mut probe =
+            Store::open(home.path(), &identity, &[identity.recipient()]).expect("store");
+        probe
+            .add_device(&device_row(&active, "active", None))
+            .expect("enroll active");
+        probe
+            .add_device(&device_row(
+                &revoked,
+                "revoked",
+                Some(crate::store::UnixSeconds::new(1)),
+            ))
+            .expect("enroll revoked");
+        drop(probe);
+        // When the broker opens its store and writes a new item.
+        let store = Broker::open_store(home.path(), &identity).expect("broker store");
+        let id = crate::store::ItemId::new();
+        let item = crate::store::Item {
+            id: id.clone(),
+            kind: crate::store::ItemKind::Login,
+            title: "shared".to_owned(),
+            username: None,
+            secret: crate::store::SecretString::new("canary".to_owned()),
+            origin: None,
+            fields: std::collections::BTreeMap::new(),
+            tags: Vec::new(),
+            totp: None,
+        };
+        let mut store = store;
+        store.add(&item).expect("add shared item");
+        drop(store);
+        // Then the active device decrypts it and the revoked device cannot.
+        let active_store =
+            Store::open(home.path(), &active, &[active.recipient()]).expect("active store");
+        assert_eq!(
+            active_store.get(&id).expect("active decrypts").item.title,
+            "shared"
+        );
+        let revoked_store =
+            Store::open(home.path(), &revoked, &[revoked.recipient()]).expect("revoked store");
+        assert!(matches!(revoked_store.get(&id), Err(StoreError::Integrity)));
+    }
+
+    fn device_row(
+        identity: &Identity,
+        name: &str,
+        revoked_at: Option<crate::store::UnixSeconds>,
+    ) -> crate::store::Device {
+        crate::store::Device {
+            device_id: identity.device_id(),
+            x25519_recipient: identity.recipient(),
+            ed25519_pub: identity.verifying_key().to_bytes(),
+            name: name.to_owned(),
+            added_at: crate::store::UnixSeconds::new(0),
+            revoked_at,
+        }
     }
 }

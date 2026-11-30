@@ -82,6 +82,9 @@ pub struct Status {
     pub device_id: String,
     pub writer_epoch: u64,
     pub pending_approvals: usize,
+    /// True when the identity keystore ACL fell back to platform default.
+    #[serde(default)]
+    pub acl_degraded: bool,
 }
 
 /// Response for a successful `request_lease`.

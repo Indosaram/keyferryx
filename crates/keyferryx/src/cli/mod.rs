@@ -134,7 +134,9 @@ pub async fn execute(
             ExitCode::SUCCESS => Ok(()),
             _ => Err(Error::Unavailable("presence helper failed".into())),
         },
-        Command::Mcp => Err(Error::Broker("mcp not yet wired".into())),
+        Command::Mcp => Err(Error::Broker(
+            "mcp must be started through the daemon runtime".into(),
+        )),
         command => {
             let surface = command_surface(&command);
             let result = dispatch(&command, surface, transport).await?;

@@ -72,7 +72,7 @@ pub enum Command {
     Daemon(DaemonArgs),
     /// Register a new agent and print its capability.
     Register(RegisterArgs),
-    /// Model Context Protocol stdio server (not yet wired).
+    /// Model Context Protocol stdio server.
     Mcp,
     /// Internal one-decision OS presence helper.
     PresenceHelper(HelperArgs),

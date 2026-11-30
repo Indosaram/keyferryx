@@ -34,6 +34,7 @@ fn seed_audit(home: &Path, identity: &Identity, count: u64) {
                     lease_id: Some(format!("lease-{idx}")),
                     purpose_kind: Some("exec".to_owned()),
                     approver: None,
+                    denial_reason: None,
                 },
             )
             .expect("append audit entry");

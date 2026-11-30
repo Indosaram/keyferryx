@@ -16,6 +16,8 @@ use zeroize::Zeroizing;
 pub use file::FileStore;
 
 const SERVICE: &str = "org.keyferryx.device";
+/// Broker-home file recording the ACL strength actually applied at creation.
+pub const ACL_MARKER_FILE: &str = "identity-acl";
 
 /// Stable UUID v4 identifying a device, not an authorization capability.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -219,6 +221,59 @@ fn create_with_acl_fallback(
             Ok(AclStrength::Default)
         }
     }
+}
+
+impl AclStrength {
+    /// Whether the store fell back from binary-scoped to default access.
+    #[must_use]
+    pub const fn is_degraded(self) -> bool {
+        matches!(self, Self::Default)
+    }
+
+    /// Optional audit reason string for a degraded fallback.
+    #[must_use]
+    pub const fn degradation_reason(self) -> Option<&'static str> {
+        match self {
+            Self::BinaryScoped => None,
+            Self::Default => Some("acl_default_fallback"),
+        }
+    }
+}
+
+/// Returns the identity ACL strength for this broker home, if it is known.
+///
+/// Reads the persisted marker so `Status` can surface a degraded fallback
+/// without touching the OS keystore.
+///
+/// # Errors
+/// Returns I/O errors other than a missing marker file.
+pub fn acl_strength(home: &std::path::Path) -> Result<Option<AclStrength>, IdentityError> {
+    match std::fs::read_to_string(home.join(ACL_MARKER_FILE)) {
+        Ok(text) => Ok(match text.trim() {
+            "binary_scoped" => Some(AclStrength::BinaryScoped),
+            "default" => Some(AclStrength::Default),
+            _ => None,
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(IdentityError::Io(error)),
+    }
+}
+
+/// Persists the applied identity ACL strength for later `Status` reporting.
+///
+/// # Errors
+/// Returns a filesystem failure.
+pub fn record_acl_strength(
+    home: &std::path::Path,
+    strength: AclStrength,
+) -> Result<(), IdentityError> {
+    std::fs::create_dir_all(home)?;
+    let text = match strength {
+        AclStrength::BinaryScoped => "binary_scoped",
+        AclStrength::Default => "default",
+    };
+    std::fs::write(home.join(ACL_MARKER_FILE), text)?;
+    Ok(())
 }
 
 /// Stores the item with the platform default access policy.

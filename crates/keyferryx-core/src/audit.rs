@@ -37,6 +37,8 @@ pub enum Event {
     DeviceRevoked,
     PolicyApplied,
     PolicyIntegrity,
+    /// Identity keystore ACL fell back to platform-default access.
+    AclDegraded,
     BrokerStarted,
     BrokerStopped,
 }
@@ -57,6 +59,7 @@ impl Event {
             Self::DeviceRevoked => "device_revoked",
             Self::PolicyApplied => "policy_applied",
             Self::PolicyIntegrity => "policy_integrity",
+            Self::AclDegraded => "acl_degraded",
             Self::BrokerStarted => "broker_started",
             Self::BrokerStopped => "broker_stopped",
         }

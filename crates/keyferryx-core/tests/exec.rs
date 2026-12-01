@@ -1,4 +1,8 @@
 //! End-to-end exec tests over a real agent socket and a real compiled child.
+//!
+//! Unix-only: the harness binds `agent.sock` and drives it with `UnixStream`.
+
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -83,6 +87,9 @@ impl Harness {
     async fn new() -> Self {
         let home = std::env::temp_dir().join(format!("kfx-exec-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
+        // The identity is created in this test process, so it needs the same explicit
+        // fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
+        std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
         let store = Arc::new(FileStore::new(&home).expect("identity store"));
         let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
             .approval_timeout(Duration::from_secs(3))

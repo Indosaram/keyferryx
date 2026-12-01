@@ -1,5 +1,5 @@
 //! Device registry and opaque metadata rows.
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{
     identity::DeviceId,
@@ -59,16 +59,7 @@ impl Store<'_> {
     /// # Errors
     /// Returns [`StoreError::Integrity`] for unparsable stored keys.
     pub fn get_device(&self, id: DeviceId) -> Result<Option<Device>, StoreError> {
-        let row = self
-            .connection
-            .query_row(
-                "SELECT device_id, x25519_recipient, ed25519_pub, name, added_at, revoked_at \
-                 FROM devices WHERE device_id = ?1",
-                [id.to_string()],
-                DeviceRow::from_row,
-            )
-            .optional()?;
-        row.map(DeviceRow::into_device).transpose()
+        read_device(&self.connection, id)
     }
 
     /// Lists every enrolled device ordered by enrollment time.
@@ -107,12 +98,7 @@ impl Store<'_> {
     /// # Errors
     /// Returns SQLite errors.
     pub fn set_meta(&mut self, key: &str, value: &[u8]) -> Result<(), StoreError> {
-        self.connection.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )?;
-        Ok(())
+        write_meta(&self.connection, key, value)
     }
 
     /// Reads an opaque metadata value.
@@ -127,6 +113,38 @@ impl Store<'_> {
             })
             .optional()?)
     }
+}
+
+/// Upserts one metadata row, so a caller already inside a transaction writes the
+/// same statement as [`Store::set_meta`] without opening a second connection.
+pub(super) fn write_meta(
+    connection: &Connection,
+    key: &str,
+    value: &[u8],
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+/// Reads one device row through any connection, including an open transaction, so
+/// a caller can decide on the same snapshot it is about to write.
+pub(super) fn read_device(
+    connection: &Connection,
+    id: DeviceId,
+) -> Result<Option<Device>, StoreError> {
+    let row = connection
+        .query_row(
+            "SELECT device_id, x25519_recipient, ed25519_pub, name, added_at, revoked_at \
+             FROM devices WHERE device_id = ?1",
+            [id.to_string()],
+            DeviceRow::from_row,
+        )
+        .optional()?;
+    row.map(DeviceRow::into_device).transpose()
 }
 
 /// Raw device row; parsing happens in [`DeviceRow::into_device`].

@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod broker;
+pub mod capability;
 pub mod exec;
 pub mod http;
 pub mod http_error;
@@ -17,8 +18,10 @@ pub mod transport;
 
 pub use agent::AgentMethod;
 pub use broker::{
-    Broker, BrokerConfig, BrokerError, BrowserFillFuture, BrowserFillHandler, BrowserFillRequest,
+    Broker, BrokerConfig, BrokerError, BrowserFillFuture, BrowserFillHandler, BrowserFillOutcome,
+    BrowserFillRequest,
 };
+pub use capability::{CapabilityIntegrityEvent, CapabilityMap};
 pub use identity_broker::{device_id, identity_store};
 pub use protocol::{Envelope, ErrorBody, Principal, Reply};
 pub use server::{default_endpoints, start_all, stop_all};
@@ -40,6 +43,7 @@ pub fn error_code(error: &BrokerError) -> &'static str {
         BrokerError::Presence(error) => broker::presence_error_code(error),
         BrokerError::Identity(_) => "IDENTITY_FAILED",
         BrokerError::Store(_) => "STORE_FAILED",
+        BrokerError::Capability(_) => "CAPABILITY_INTEGRITY_FAILED",
         BrokerError::Lease(_) => "LEASE_FAILED",
         BrokerError::LeaseState(_) => "LEASE_STATE_FAILED",
         BrokerError::Policy(_) => "POLICY_FAILED",
@@ -51,8 +55,8 @@ pub fn error_code(error: &BrokerError) -> &'static str {
     }
 }
 
-/// Key under which registered agent capabilities are persisted in store meta.
-pub const CAPABILITY_KEY: &str = "agent_capabilities";
+/// Key under which the signed agent capability envelope is persisted in store meta.
+pub const CAPABILITY_KEY: &str = capability::CAPABILITY_KEY;
 
 /// Key under which session capabilities are persisted in store meta.
 pub const SESSION_CAPABILITY_KEY: &str = "session_capabilities";

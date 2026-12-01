@@ -1,6 +1,14 @@
 # Comparison with other secret tools
 
-All external claims below come from verified primary sources in [sources.md](sources.md), accessed 2026-11-28. Claims that were not verified are left out. Citations point to source IDs in that file. Keyferryx behavior is cited to local code paths in this repository.
+All external claims below come from primary sources listed in [sources.md](sources.md). Claims that
+were not verified are left out. Citations point to source IDs in that file. Keyferryx behavior is
+cited to local code paths in this repository.
+
+Two dates matter and the index keeps them apart. **2026-11-29** is when the research artifact
+captured the pages, and the wording in this file comes from that artifact. **2026-11-30** is a live
+re-fetch of every cited URL, all of which returned HTTP `200`. The re-fetch proves each page still
+resolves at that address; it does not re-prove every quoted sentence. Where a claim turns on exact
+wording, check the page against the URL before publishing.
 
 ## What is actually different
 
@@ -41,4 +49,4 @@ The closest external shapes are Infisical Agent Vault and OneCLI, both of which 
 - macOS device identity creation uses a binary-scoped keychain ACL, with a warning and default-access fallback when the ACL fails (`crates/keyferryx-core/src/identity/macos.rs`).
 - The audit chain is append-only by construction: `Audit::append` takes a live `WriterGuard` from the single-writer `broker.lock` (`crates/keyferryx-core/src/audit.rs`).
 
-Use [docs/threat-model.md](threat-model.md) to read the boundary that comes with those differences. Use [docs/sources.md](sources.md) to check any external claim.
+Use [THREAT_MODEL.md](../THREAT_MODEL.md) to read the boundary that comes with those differences. Use [docs/sources.md](sources.md) to check any external claim.

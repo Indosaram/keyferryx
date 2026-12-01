@@ -3,6 +3,25 @@ use base64::Engine;
 use rusqlite::{params, Connection};
 
 #[test]
+fn store_connections_install_a_bounded_busy_timeout() {
+    // Given
+    let home = tempfile::tempdir().unwrap();
+    // When
+    let current = identity();
+    let store = Store::open(home.path(), &current, &[current.recipient()]).unwrap();
+    // Then
+    let timeout: i64 = store
+        .connection
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap();
+    assert!(timeout > 0);
+    assert_eq!(
+        timeout,
+        i64::try_from(crate::store::schema::BUSY_TIMEOUT.as_millis()).unwrap()
+    );
+}
+
+#[test]
 fn schema_uses_delete_journal_mode() {
     // Given
     let home = tempfile::tempdir().unwrap();

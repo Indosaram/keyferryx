@@ -1,0 +1,16 @@
+# Build plan only: no tag, release workflow, or installer exists yet.
+# `members` is mandatory here: without it dist has no package and cannot plan.
+# `ci` is deliberately absent; GitHub Actions is disabled by owner decision, so
+# there is no generated workflow for `allow-dirty` to protect and the key is omitted.
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+]

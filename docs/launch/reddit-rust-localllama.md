@@ -18,7 +18,7 @@ Implementation details that may be interesting to this sub:
 
 I am looking for review of the trust boundaries, not general secret-manager advice. Known non-goals: no root or ptrace defense, no agent sandbox, no hosted team service. The pinned child can still exfiltrate its value.
 
-Repo: https://github.com/Indosaram/keyferryx
+Repo: <https://github.com/Indosaram/keyferryx>
 
 ## r/LocalLLaMA
 
@@ -32,6 +32,6 @@ For CLI tools, `exec` runs a hash-pinned program with the secret in one environm
 
 This is not a sandbox: the approved program can still send the key somewhere. It is also not a hosted vault or team RBAC system. It narrows the common case where a prompt injection asks the model to dump the environment.
 
-Repo and threat model: https://github.com/Indosaram/keyferryx
+Repo and threat model: <https://github.com/Indosaram/keyferryx>
 
 DRAFTS ONLY. No posting, tags, or release activity.

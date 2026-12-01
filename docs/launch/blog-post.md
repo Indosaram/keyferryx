@@ -15,7 +15,7 @@ Keyferryx separates two roles:
 
 The agent and owner use separate sockets. The agent dispatch table does not contain owner method names. A script that types `y` into the agent terminal cannot approve anything, because approval never reads the terminal. It has to reach the broker's presence call.
 
-That design is implemented in `crates/keyferryx-core/src/service/agent.rs` for surface separation and `crates/keyferryx-core/src/service/owner.rs` for presence-gated operations. The broker holds the device identity and the only plaintext path to the vault. See [docs/threat-model.md](../threat-model.md) for the full boundary and residuals.
+That design is implemented in `crates/keyferryx-core/src/service/agent.rs` for surface separation and `crates/keyferryx-core/src/service/owner.rs` for presence-gated operations. The broker holds the device identity and the only plaintext path to the vault. See [THREAT_MODEL.md](../../THREAT_MODEL.md) for the full boundary and residuals.
 
 ### Delivery is narrower than "give me the value"
 
@@ -42,6 +42,6 @@ Those limits are not footnotes. They are the reason the threat model starts from
 
 This is early development in a public repository, not a released or independently audited product. Build from source and verify the chain on your own machine. No binary release, package publish, or launch posting accompanies this draft.
 
-Repo: https://github.com/Indosaram/keyferryx
+Repo: <https://github.com/Indosaram/keyferryx>
 
 DRAFT ONLY. No adoption metrics or security-audit claims are included.

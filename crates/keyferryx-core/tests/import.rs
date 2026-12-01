@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use keyferryx_core::identity::{DeviceId, FileStore};
+use keyferryx_core::identity::{DeviceId, FileStore, MemoryStore};
 use keyferryx_core::import::{parse_import, ImportFormat};
 use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
@@ -26,9 +26,20 @@ impl Harness {
     fn with_presence(presence: Arc<ScriptedPresence>) -> Self {
         let home = std::env::temp_dir().join(format!("kfx-import-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
-        let store = Arc::new(FileStore::new(&home).expect("identity store"));
-        let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
-            .presence_timeout(Duration::from_millis(500));
+        let config = if cfg!(target_os = "linux") {
+            // The broker identity is created in this test process, so it needs the same
+            // explicit fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
+            std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
+            let store = Arc::new(FileStore::new(&home).expect("identity store"));
+            BrokerConfig::new(home.clone(), DeviceId::new(), store)
+        } else {
+            BrokerConfig::new(
+                home.clone(),
+                DeviceId::new(),
+                Arc::new(MemoryStore::default()),
+            )
+        }
+        .presence_timeout(Duration::from_millis(500));
         let broker = Broker::start(config, presence).expect("broker start");
         Self { home, broker }
     }
@@ -245,4 +256,127 @@ async fn import_method_is_owner_only_and_rejects_bad_requests() {
         .await
         .expect_err("unknown format");
     assert!(error.to_string().contains("unknown import format"));
+}
+
+#[tokio::test]
+async fn lease_issue_over_the_owner_socket_fails_closed_without_presence() {
+    // Given: a policy that allows the lease, applied with presence, and a presence
+    // script that then denies the issuance prompt.
+    let presence = Arc::new(ScriptedPresence::new(
+        std::iter::once(Ok(PresenceMethod::Scripted))
+            .chain(std::iter::repeat_with(|| Err(PresenceError::Denied)).take(8)),
+    ));
+    let harness = Harness::with_presence(presence);
+    let item = keyferryx_core::store::ItemId::new();
+    let mut store = harness.broker.store_for_test().expect("store");
+    store
+        .add(&keyferryx_core::store::Item {
+            id: item.clone(),
+            kind: ItemKind::Note,
+            title: "target".to_owned(),
+            username: None,
+            secret: SecretString::new("hidden".to_owned()),
+            origin: None,
+            fields: std::collections::BTreeMap::new(),
+            tags: vec!["ssh".to_owned()],
+            totp: None,
+        })
+        .expect("add item");
+    drop(store);
+    harness
+        .broker
+        .owner_policy_apply(
+            r#"
+[[rule]]
+match = { principal = "*", machine = "*", item = "*", purpose = "ssh" }
+action = "allow"
+ttl = "15m"
+max_uses = 2
+"#,
+        )
+        .expect("policy allows ssh");
+    let envelope = Envelope {
+        id: "lease-denied".to_owned(),
+        method: "lease.issue".to_owned(),
+        params: json!({
+            "item": item.to_string(),
+            "principal": "agent:remote:forged",
+            "purpose": {"kind": "ssh_askpass", "host": "git.example.test"},
+            "ttl_seconds": 900,
+            "max_uses": 3,
+        }),
+    };
+    // When: the socket method is called with no successful presence check.
+    let error = keyferryx_core::service::owner::dispatch_owner(&harness.broker, &envelope)
+        .await
+        .expect_err("presence denial must block socket issuance");
+    // Then: it fails closed and mints nothing.
+    assert!(matches!(
+        error,
+        keyferryx_core::service::BrokerError::Presence(_)
+    ));
+    let tail = harness.broker.owner_audit_tail(16).expect("audit tail");
+    assert!(
+        tail.iter().all(|line| !line.contains("lease_issued")),
+        "a denied presence must never record an issuance"
+    );
+}
+
+#[tokio::test]
+async fn lease_issue_over_the_owner_socket_ignores_a_caller_supplied_approver() {
+    // Given: an accepting presence and a client that tries to name its own approver.
+    let harness = Harness::accepting();
+    let item = keyferryx_core::store::ItemId::new();
+    let mut store = harness.broker.store_for_test().expect("store");
+    store
+        .add(&keyferryx_core::store::Item {
+            id: item.clone(),
+            kind: ItemKind::Note,
+            title: "target".to_owned(),
+            username: None,
+            secret: SecretString::new("hidden".to_owned()),
+            origin: None,
+            fields: std::collections::BTreeMap::new(),
+            tags: vec!["ssh".to_owned()],
+            totp: None,
+        })
+        .expect("add item");
+    drop(store);
+    harness
+        .broker
+        .owner_policy_apply(
+            r#"
+[[rule]]
+match = { principal = "*", machine = "*", item = "*", purpose = "ssh" }
+action = "allow"
+ttl = "15m"
+max_uses = 2
+"#,
+        )
+        .expect("policy allows ssh");
+    let envelope = Envelope {
+        id: "lease-forged-approver".to_owned(),
+        method: "lease.issue".to_owned(),
+        params: json!({
+            "item": item.to_string(),
+            "principal": "agent:remote:forged",
+            "purpose": {"kind": "ssh_askpass", "host": "git.example.test"},
+            "ttl_seconds": 900,
+            "max_uses": 3,
+            "approver": "local_authentication",
+        }),
+    };
+    // When
+    let value = keyferryx_core::service::owner::dispatch_owner(&harness.broker, &envelope)
+        .await
+        .expect("issuance succeeds");
+    // Then: the audit row names the method the broker observed, not the forged one.
+    let tail = harness.broker.owner_audit_tail(16).expect("audit tail");
+    let issued = tail
+        .iter()
+        .find(|line| line.contains("lease_issued"))
+        .expect("a lease_issued row exists");
+    assert!(issued.contains("\"scripted\""));
+    assert!(!issued.contains("local_authentication"));
+    assert!(value["lease_id"].as_str().is_some());
 }

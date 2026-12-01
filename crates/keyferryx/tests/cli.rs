@@ -14,6 +14,7 @@ use keyferryx::cli::{ClientTransport, Error, Surface};
 use predicates::prelude::*;
 use serde_json::{json, Value};
 use tempfile::TempDir;
+#[cfg(unix)]
 use tokio::sync::watch;
 
 const STEP: std::time::Duration = std::time::Duration::from_secs(10);
@@ -220,6 +221,9 @@ mod sockets {
         fn new(outcomes: Vec<Result<PresenceMethod, PresenceError>>) -> Self {
             let temp = TempDir::new().expect("private temp home");
             let home = temp.path().to_path_buf();
+            // The broker identity is created in this test process, so it needs the same
+            // explicit fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
+            std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
             let store = Arc::new(FileStore::new(&home).expect("file identity store"));
             let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
                 .approval_timeout(std::time::Duration::from_millis(500))
@@ -430,6 +434,7 @@ mod sockets {
         assert_eq!(stats["approvals"], json!(0));
         assert_eq!(stats["denials"], json!(0));
         assert_eq!(stats["revocations"], json!(0));
+        assert_eq!(stats["machines"], json!(1));
         assert_eq!(
             stats["top_principals"],
             json!([
@@ -441,6 +446,35 @@ mod sockets {
             stats["top_items"][0]["key"],
             json!("33333333-3333-4333-8333-333333333333")
         );
+        harness.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn audit_stats_empty_audit_returns_zeros_and_exit_zero() {
+        // Given a real broker with no item/lease events (only broker startup).
+        let harness = Harness::new(accepting());
+        // When
+        let output = harness
+            .command()
+            .args(["audit", "stats", "--since", "24h", "--json"])
+            .timeout(STEP)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        // Then: plan requires zero count fields and exit 0 for an empty audit.
+        let text = String::from_utf8(output).expect("utf8 output");
+        let stats: Value = serde_json::from_str(&text).expect("stats json");
+        assert_eq!(stats["window_seconds"], json!(86_400));
+        assert!(stats["chain_verified"].as_bool().unwrap_or(false));
+        assert_eq!(stats["approvals"], json!(0));
+        assert_eq!(stats["denials"], json!(0));
+        assert_eq!(stats["revocations"], json!(0));
+        assert_eq!(stats["active_leases_issued"], json!(0));
+        assert_eq!(stats["machines"], json!(1));
+        assert_eq!(stats["top_items"], json!([]));
+        assert_eq!(stats["denials_by_reason"], json!({}));
         harness.stop().await;
     }
 

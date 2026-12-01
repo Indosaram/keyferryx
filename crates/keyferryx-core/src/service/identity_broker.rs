@@ -3,9 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::identity::{
-    record_acl_strength, DeviceId, FileStore, IdentityError, IdentityStore, KeyringStore,
-};
+use crate::identity::{DeviceId, FileStore, IdentityError, IdentityStore, KeyringStore};
 
 const DEVICE_ID_FILE: &str = "device.id";
 
@@ -14,7 +12,7 @@ const DEVICE_ID_FILE: &str = "device.id";
 /// # Errors
 /// Returns identity or filesystem errors when no usable store can be opened.
 pub fn identity_store(home: &Path) -> Result<Arc<dyn IdentityStore + Send + Sync>, IdentityError> {
-    let keyring = Arc::new(AclRecording::new(home));
+    let keyring = Arc::new(AclRecording::new());
     if cfg!(target_os = "linux") || std::env::var_os("KEYFERRYX_ALLOW_FILE_IDENTITY").is_some() {
         match FileStore::new(home) {
             Ok(file) => Ok(Arc::new(file)),
@@ -36,14 +34,14 @@ pub fn identity_store(home: &Path) -> Result<Arc<dyn IdentityStore + Send + Sync
 /// `Status::acl_degraded` reflects how the stored identity was protected rather
 /// than how this platform behaves in general.
 struct AclRecording {
-    home: std::path::PathBuf,
     inner: KeyringStore,
+    applied: std::sync::Mutex<Option<crate::identity::AclStrength>>,
 }
 impl AclRecording {
-    fn new(home: &Path) -> Self {
+    fn new() -> Self {
         Self {
-            home: home.to_path_buf(),
             inner: KeyringStore,
+            applied: std::sync::Mutex::new(None),
         }
     }
 }
@@ -58,8 +56,14 @@ impl IdentityStore for AclRecording {
         secret: &crate::identity::Secret,
     ) -> Result<(), IdentityError> {
         let strength = self.inner.create(device, secret)?;
-        record_acl_strength(&self.home, strength)?;
+        if let Ok(mut applied) = self.applied.lock() {
+            *applied = Some(strength);
+        }
         Ok(())
+    }
+
+    fn applied_acl(&self) -> Option<crate::identity::AclStrength> {
+        self.applied.lock().ok().and_then(|applied| *applied)
     }
 
     fn delete(&self, device: DeviceId) -> Result<(), IdentityError> {

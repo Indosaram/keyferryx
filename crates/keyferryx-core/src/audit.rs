@@ -37,6 +37,8 @@ pub enum Event {
     DeviceRevoked,
     PolicyApplied,
     PolicyIntegrity,
+    /// Stored agent capability map failed verification.
+    CapabilityIntegrity,
     /// Identity keystore ACL fell back to platform-default access.
     AclDegraded,
     BrokerStarted,
@@ -59,6 +61,7 @@ impl Event {
             Self::DeviceRevoked => "device_revoked",
             Self::PolicyApplied => "policy_applied",
             Self::PolicyIntegrity => "policy_integrity",
+            Self::CapabilityIntegrity => "capability_integrity",
             Self::AclDegraded => "acl_degraded",
             Self::BrokerStarted => "broker_started",
             Self::BrokerStopped => "broker_stopped",
@@ -181,6 +184,7 @@ pub struct AuditStats {
     pub active_leases_issued: usize,
     pub top_principals: Vec<CountEntry>,
     pub top_items: Vec<CountEntry>,
+    pub machines: usize,
     pub chain_verified: bool,
 }
 
@@ -361,16 +365,21 @@ impl Audit {
             active_leases_issued: 0,
             top_principals: Vec::new(),
             top_items: Vec::new(),
+            machines: 0,
             chain_verified: true,
         };
         let mut principals: BTreeMap<String, usize> = BTreeMap::new();
         let mut items: BTreeMap<String, usize> = BTreeMap::new();
+        let mut machines: BTreeSet<String> = BTreeSet::new();
         let mut issued_in_window: Vec<String> = Vec::new();
         for entry in &entries {
             if entry.ts < earliest || entry.ts > now {
                 continue;
             }
             stats.total_events += 1;
+            if !entry.device_id.is_empty() {
+                machines.insert(entry.device_id.clone());
+            }
             if let Some(principal) = &entry.principal {
                 *principals.entry(principal.clone()).or_default() += 1;
             }
@@ -412,6 +421,7 @@ impl Audit {
             .count();
         stats.top_principals = top_counts(&principals);
         stats.top_items = top_counts(&items);
+        stats.machines = machines.len();
         Ok(stats)
     }
 

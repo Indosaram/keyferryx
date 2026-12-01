@@ -14,6 +14,7 @@ use keyferryx_core::store::{ItemId, ItemKind};
 use serde_json::Value;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+#[cfg(unix)]
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -45,13 +46,24 @@ pub(crate) struct SecurityHarness {
 
 impl SecurityHarness {
     pub(crate) async fn start(presence: Arc<ScriptedPresence>, approval_timeout: Duration) -> Self {
+        Self::start_with(presence, approval_timeout, None).await
+    }
+
+    pub(crate) async fn start_with(
+        presence: Arc<ScriptedPresence>,
+        approval_timeout: Duration,
+        fill: Option<Arc<dyn keyferryx_core::service::BrowserFillHandler>>,
+    ) -> Self {
         let home = std::env::temp_dir().join(format!("kfx-sec-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create security test home");
         let store = Arc::new(MemoryStore::default());
-        let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
+        let mut config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
             .approval_timeout(approval_timeout)
             .presence_timeout(Duration::from_millis(500))
             .machine_id("sec-machine".to_owned());
+        if let Some(fill) = fill {
+            config = config.with_browser_fill_handler(fill);
+        }
         let broker = Broker::start(config, presence).expect("broker start");
         let item = ItemId::try_from(Uuid::new_v4().to_string()).expect("item id");
         #[cfg(unix)]
@@ -95,6 +107,7 @@ impl SecurityHarness {
         self.home.join("agent.sock")
     }
 
+    #[cfg_attr(not(unix), allow(unused_mut))]
     pub(crate) async fn stop(mut self) {
         self.broker.shutdown().await.expect("broker shutdown");
         #[cfg(unix)]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use keyferryx_core::identity::{DeviceId, FileStore};
+use keyferryx_core::identity::{DeviceId, FileStore, MemoryStore};
 use keyferryx_core::import::{kdbx, parse_import, ImportFormat, ImportReport};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::dispatch_owner;
@@ -25,9 +25,20 @@ impl Harness {
     fn accepting() -> Self {
         let home = std::env::temp_dir().join(format!("kfx-import-reg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).expect("create home");
-        let store = Arc::new(FileStore::new(&home).expect("identity store"));
-        let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
-            .presence_timeout(Duration::from_millis(500));
+        let config = if cfg!(target_os = "linux") {
+            // The broker identity is created in this test process, so it needs the same
+            // explicit fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
+            std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
+            let store = Arc::new(FileStore::new(&home).expect("identity store"));
+            BrokerConfig::new(home.clone(), DeviceId::new(), store)
+        } else {
+            BrokerConfig::new(
+                home.clone(),
+                DeviceId::new(),
+                Arc::new(MemoryStore::default()),
+            )
+        }
+        .presence_timeout(Duration::from_millis(500));
         let broker = Broker::start(
             config,
             Arc::new(ScriptedPresence::new(

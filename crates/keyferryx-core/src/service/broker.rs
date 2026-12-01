@@ -26,6 +26,7 @@ use crate::policy::{
 use crate::presence::{Presence, PresenceError, PresenceMethod};
 use crate::store::{ItemId, SecretString, Store, StoreError};
 
+use super::capability::{self, CapabilityIntegrityEvent, CapabilityMap};
 use super::protocol::{ApprovalInfo, ApprovalKind, ApprovalOutcome, LeaseGrant, WirePurpose};
 
 /// Maximum time shutdown waits for in-flight requests.
@@ -70,6 +71,8 @@ pub enum BrokerError {
     LeaseState(LeaseStoreError),
     #[error("policy failure")]
     Policy(PolicyError),
+    #[error(transparent)]
+    Capability(CapabilityIntegrityEvent),
     #[error("audit failure")]
     Audit(AuditError),
     #[error("transport failure: {0}")]
@@ -118,6 +121,11 @@ impl From<crate::lease::LeaseError> for BrokerError {
 impl From<PolicyError> for BrokerError {
     fn from(error: PolicyError) -> Self {
         Self::Policy(error)
+    }
+}
+impl From<CapabilityIntegrityEvent> for BrokerError {
+    fn from(event: CapabilityIntegrityEvent) -> Self {
+        Self::Capability(event)
     }
 }
 impl From<serde_json::Error> for BrokerError {
@@ -178,6 +186,17 @@ impl std::fmt::Debug for BrowserFillRequest {
 pub type BrowserFillFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BrokerError>> + Send + 'a>>;
 
+/// Metadata-only outcome of one browser fill.
+///
+/// The host cannot hand free-form text back to the agent: a fill result leaves
+/// the broker as this constant shape, so no host-controlled string, and no
+/// encodable derivative of the secret, can cross the agent boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BrowserFillOutcome {
+    /// Whether the host reported that the credential was entered into the tab.
+    pub filled: bool,
+}
+
 /// Host hook that resolves browser tabs and performs one credential fill.
 ///
 /// The broker runs every authorization check itself and only then hands the
@@ -190,14 +209,15 @@ pub trait BrowserFillHandler: Send + Sync {
     /// Returns a transport-level refusal when the tab cannot be resolved.
     fn resolve_tab_origin<'a>(&'a self, tab: &'a str) -> BrowserFillFuture<'a, String>;
 
-    /// Performs the fill and returns metadata-only result details.
+    /// Performs the fill and reports whether the credential was entered.
     ///
     /// # Errors
-    /// Returns a transport-level refusal when the fill fails.
+    /// Returns a transport-level refusal when the fill fails. The broker maps
+    /// every failure to one constant error and never echoes handler text.
     fn execute_fill<'a>(
         &'a self,
         request: BrowserFillRequest,
-    ) -> BrowserFillFuture<'a, serde_json::Value>;
+    ) -> BrowserFillFuture<'a, BrowserFillOutcome>;
 }
 
 /// Configuration supplied by the host; timeouts are injectable for tests.
@@ -209,7 +229,7 @@ pub struct BrokerConfig {
     pub(crate) presence_timeout: Duration,
     machine_id: String,
     browser_fill_handler: Option<Arc<dyn BrowserFillHandler>>,
-    acl_degraded: bool,
+    acl_degraded: Option<bool>,
 }
 
 impl BrokerConfig {
@@ -220,10 +240,6 @@ impl BrokerConfig {
         device_id: DeviceId,
         identity_store: Arc<dyn IdentityStore + Send + Sync>,
     ) -> Self {
-        let acl_degraded = crate::identity::acl_strength(&home)
-            .ok()
-            .flatten()
-            .is_some_and(crate::identity::AclStrength::is_degraded);
         Self {
             home,
             device_id,
@@ -232,7 +248,7 @@ impl BrokerConfig {
             presence_timeout: DEFAULT_PRESENCE_TIMEOUT,
             machine_id: machine_id(),
             browser_fill_handler: None,
-            acl_degraded,
+            acl_degraded: None,
         }
     }
 
@@ -273,7 +289,7 @@ impl BrokerConfig {
     /// Reports that the identity keystore ACL could not be binary-scoped.
     #[must_use]
     pub const fn acl_degraded(mut self, degraded: bool) -> Self {
-        self.acl_degraded = degraded;
+        self.acl_degraded = Some(degraded);
         self
     }
 
@@ -351,13 +367,19 @@ impl Broker {
         let writer_epoch = writer.epoch();
         let identity =
             crate::identity::load_for_broker(config.identity_store.as_ref(), config.device_id)?;
+        if let Some(strength) = config.identity_store.applied_acl() {
+            crate::identity::record_acl_strength(&config.home, &identity, strength)?;
+        }
         let mut store = Self::open_store(&config.home, &identity)?;
         let leases = open_anchored(&config.home, &identity, &store)?;
         sync_epoch_anchor(&mut store, leases.state_epoch())?;
         let (policy, integrity) = load_policy(&store, identity.verifying_key());
+        let capability_integrity = capability::load(&store, &identity).err();
         let audit = Audit::open(&config.home, &identity, audit_rotation_bytes())?;
         let policy_integrity = integrity;
-        let acl_degraded = config.acl_degraded;
+        let acl_degraded = config
+            .acl_degraded
+            .unwrap_or_else(|| crate::identity::acl_strength(&config.home, &identity));
         let mut token = [0_u8; 32];
         random_fill(&mut token)?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -383,6 +405,16 @@ impl Broker {
         if let Some(event) = policy_integrity {
             broker.record(
                 Event::PolicyIntegrity,
+                "broker",
+                None,
+                None,
+                Some(event.to_string()),
+                None,
+            )?;
+        }
+        if let Some(event) = capability_integrity {
+            broker.record(
+                Event::CapabilityIntegrity,
                 "broker",
                 None,
                 None,
@@ -598,6 +630,27 @@ impl Broker {
         })
     }
 
+    /// Records a denial that names the purpose kind, so a refusal is as specific as
+    /// the issuance it replaces.
+    pub(crate) fn record_denied_with_purpose(
+        &self,
+        event: Event,
+        principal: &str,
+        item_id: &ItemId,
+        purpose: &Purpose,
+        denial_reason: &str,
+    ) -> Result<(), BrokerError> {
+        self.append_audit_record(Record {
+            event,
+            principal: principal.to_owned(),
+            item_id: Some(item_id.to_string()),
+            lease_id: None,
+            purpose_kind: Some(purpose_kind(purpose).to_owned()),
+            approver: None,
+            denial_reason: Some(denial_reason.to_owned()),
+        })
+    }
+
     /// Appends one audit record while holding this broker's writer lock.
     ///
     /// # Errors
@@ -623,13 +676,29 @@ impl Broker {
 
     pub(crate) fn capabilities(&self) -> Result<CapabilityMap, BrokerError> {
         let store = self.store()?;
-        let bytes = store
-            .get_meta(crate::service::CAPABILITY_KEY)
-            .map_err(BrokerError::Store)?;
-        match bytes {
-            Some(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            None => Ok(CapabilityMap::default()),
+        Ok(capability::load(&store, &self.identity)?)
+    }
+
+    /// Reads the map for an owner mutation that is about to rewrite it.
+    ///
+    /// A damaged row reads as an empty map so minting and revocation still work,
+    /// and the damage is audited: without this, one corrupted byte would leave no
+    /// way to restore capability state except editing `vault.db` by hand. The map
+    /// is only ever rewritten from here, so the result is a smaller token set.
+    pub(crate) fn capabilities_for_repair(&self) -> Result<CapabilityMap, BrokerError> {
+        let store = self.store()?;
+        let (map, event) = capability::load_for_owner_repair(&store, &self.identity);
+        if let Some(event) = event {
+            self.record(
+                Event::CapabilityIntegrity,
+                "owner",
+                None,
+                None,
+                Some(event.to_string()),
+                None,
+            )?;
         }
+        Ok(map)
     }
 
     pub(crate) fn save_capabilities(
@@ -637,15 +706,14 @@ impl Broker {
         capabilities: &CapabilityMap,
     ) -> Result<(), BrokerError> {
         let mut store = self.store()?;
-        let bytes = serde_json::to_vec(capabilities)?;
-        store.set_meta(crate::service::CAPABILITY_KEY, &bytes)?;
-        Ok(())
+        Ok(capability::save(&mut store, &self.identity, capabilities)?)
     }
 
     /// Resolves a capability token to its bound principal.
     ///
     /// # Errors
-    /// Returns store, serialization or audit failures.
+    /// Returns a capability integrity failure when the stored map was damaged or
+    /// replayed, so a tampered map never resolves a token to a principal.
     pub fn principal_for_capability(&self, capability: &str) -> Result<String, BrokerError> {
         let digest = hex::encode(Sha256::digest(capability.as_bytes()));
         Ok(self
@@ -661,6 +729,7 @@ impl Broker {
         context: &LeaseContext,
         ttl: Duration,
         max_uses: u32,
+        approver: Option<&str>,
     ) -> Result<LeaseGrant, BrokerError> {
         let issued_at = now_secs();
         let ttl_secs = i64::try_from(ttl.as_secs())
@@ -709,7 +778,7 @@ impl Broker {
             Some(context.item_id.clone()),
             Some(lease.lease_id),
             Some(purpose_kind(&context.purpose).to_owned()),
-            None,
+            approver.map(str::to_owned),
         )?;
         Ok(LeaseGrant {
             lease_id: lease.lease_id,
@@ -816,12 +885,6 @@ impl Drop for RequestGuard<'_> {
     }
 }
 
-#[derive(Default, serde::Deserialize, serde::Serialize)]
-pub struct CapabilityMap {
-    #[serde(default)]
-    pub entries: BTreeMap<String, String>,
-}
-
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct LeaseMeta {
     pub principal: String,
@@ -872,6 +935,14 @@ pub(crate) fn confirmation_method(method: PresenceMethod) -> &'static str {
     }
 }
 
+pub(crate) fn presence_denial_reason(error: &PresenceError) -> &'static str {
+    match error {
+        PresenceError::Denied => "presence_denied",
+        PresenceError::Timeout => "presence_timeout",
+        PresenceError::Unavailable(_) | PresenceError::Failed(_) => "presence_denied",
+    }
+}
+
 pub(crate) fn presence_error_code(error: &PresenceError) -> &'static str {
     match error {
         PresenceError::Denied => "PRESENCE_DENIED",
@@ -900,6 +971,7 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "device.add"
             | "device.remove"
             | "revoke"
+            | "lease.issue"
             | "owner_reveal"
             | "owner_decide"
             | "owner_approvals_list"
@@ -987,6 +1059,7 @@ mod tests {
     fn forbidden_methods_are_denied() {
         assert!(is_forbidden_agent_method("approvals.decide"));
         assert!(is_forbidden_agent_method("reveal"));
+        assert!(is_forbidden_agent_method("lease.issue"));
         assert!(!is_forbidden_agent_method("request_lease"));
     }
 

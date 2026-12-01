@@ -18,6 +18,8 @@ pub use file::FileStore;
 const SERVICE: &str = "org.keyferryx.device";
 /// Broker-home file recording the ACL strength actually applied at creation.
 pub const ACL_MARKER_FILE: &str = "identity-acl";
+/// Domain separator for the signed ACL marker.
+const ACL_MARKER_DOMAIN: &[u8] = b"keyferryx-identity-acl-v1\0";
 
 /// Stable UUID v4 identifying a device, not an authorization capability.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -80,6 +82,14 @@ pub trait IdentityStore {
     fn load(&self, device: DeviceId) -> Result<Option<Secret>, IdentityError>;
     fn store(&self, device: DeviceId, secret: &Secret) -> Result<(), IdentityError>;
     fn delete(&self, device: DeviceId) -> Result<(), IdentityError>;
+
+    /// Access policy applied when this store created an item during this run.
+    ///
+    /// The broker signs this into the ACL marker, so the marker is written by
+    /// the identity owner rather than by whoever can write the home directory.
+    fn applied_acl(&self) -> Option<AclStrength> {
+        None
+    }
 }
 
 /// Secret-bearing device identity; owned exclusively by the broker.
@@ -240,31 +250,73 @@ impl AclStrength {
     }
 }
 
-/// Returns the identity ACL strength for this broker home, if it is known.
+/// Returns whether this broker home reports a degraded identity ACL.
 ///
-/// Reads the persisted marker so `Status` can surface a degraded fallback
-/// without touching the OS keystore.
-///
-/// # Errors
-/// Returns I/O errors other than a missing marker file.
-pub fn acl_strength(home: &std::path::Path) -> Result<Option<AclStrength>, IdentityError> {
-    match std::fs::read_to_string(home.join(ACL_MARKER_FILE)) {
-        Ok(text) => Ok(match text.trim() {
-            "binary_scoped" => Some(AclStrength::BinaryScoped),
-            "default" => Some(AclStrength::Default),
-            _ => None,
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(IdentityError::Io(error)),
+/// The marker is authorization-relevant state: it decides whether `status` and
+/// the audit chain report that the keystore item fell back to platform-default
+/// access. A plain text file would let a same-UID writer hide that fallback, so
+/// the marker is an Ed25519 envelope over the device id and strength. A marker
+/// that exists but does not verify is reported as degraded, never as
+/// binary-scoped, so damage can only make the report more pessimistic. An absent
+/// marker is not evidence either way: it means no store recorded a strength, so
+/// it is not reported as a fallback that never happened.
+#[must_use]
+pub fn acl_strength(home: &std::path::Path, identity: &Identity) -> bool {
+    match read_acl_marker(home, identity) {
+        Ok(Some(strength)) => strength.is_degraded(),
+        Ok(None) => false,
+        Err(()) => true,
     }
 }
 
-/// Persists the applied identity ACL strength for later `Status` reporting.
+fn acl_marker_preimage(device_id: &str, strength: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(ACL_MARKER_DOMAIN.len() + device_id.len() + strength.len());
+    bytes.extend_from_slice(ACL_MARKER_DOMAIN);
+    bytes.extend_from_slice(device_id.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(strength.as_bytes());
+    bytes
+}
+
+/// Reads and verifies the ACL marker.
+///
+/// `Ok(None)` means no marker was written, `Ok(Some)` means one verified, and
+/// `Err(())` means a marker is present but unusable, which the caller must treat
+/// as degraded.
+fn read_acl_marker(home: &std::path::Path, identity: &Identity) -> Result<Option<AclStrength>, ()> {
+    let text = match std::fs::read_to_string(home.join(ACL_MARKER_FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let fields = text.split_whitespace().collect::<Vec<_>>();
+    let [strength, device_id, signature] = fields[..] else {
+        return Err(());
+    };
+    if device_id != identity.device_id().to_string() {
+        return Err(());
+    }
+    let signature = signature
+        .parse::<ed25519_dalek::Signature>()
+        .map_err(|_| ())?;
+    identity
+        .verifying_key()
+        .verify_strict(&acl_marker_preimage(device_id, strength), &signature)
+        .map_err(|_| ())?;
+    match strength {
+        "binary_scoped" => Ok(Some(AclStrength::BinaryScoped)),
+        "default" => Ok(Some(AclStrength::Default)),
+        _ => Err(()),
+    }
+}
+
+/// Persists a signed identity ACL marker for later `Status` reporting.
 ///
 /// # Errors
 /// Returns a filesystem failure.
 pub fn record_acl_strength(
     home: &std::path::Path,
+    identity: &Identity,
     strength: AclStrength,
 ) -> Result<(), IdentityError> {
     std::fs::create_dir_all(home)?;
@@ -272,7 +324,12 @@ pub fn record_acl_strength(
         AclStrength::BinaryScoped => "binary_scoped",
         AclStrength::Default => "default",
     };
-    std::fs::write(home.join(ACL_MARKER_FILE), text)?;
+    let device_id = identity.device_id().to_string();
+    let signature = identity.sign(&acl_marker_preimage(&device_id, text));
+    std::fs::write(
+        home.join(ACL_MARKER_FILE),
+        format!("{text} {device_id} {signature}"),
+    )?;
     Ok(())
 }
 

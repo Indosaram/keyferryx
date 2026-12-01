@@ -7,6 +7,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use keyferryx_core::identity::{load_for_broker, Identity};
 use keyferryx_core::identity::{DeviceId, FileStore, MemoryStore};
+#[cfg(unix)]
 use keyferryx_core::lease::{LeaseError, LeasePurpose};
 #[cfg(target_os = "linux")]
 use keyferryx_core::policy::apply_policy_toml;
@@ -15,7 +16,7 @@ use keyferryx_core::presence::PresenceError;
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 #[cfg(unix)]
 use keyferryx_core::service::owner::{ItemInput, RevokeTarget};
-use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
+use keyferryx_core::service::{Broker, BrokerConfig, BrokerError, Envelope};
 #[cfg(target_os = "linux")]
 use keyferryx_core::store::Store;
 #[cfg(unix)]
@@ -28,6 +29,7 @@ use tokio::time::timeout;
 
 const STEP: Duration = Duration::from_secs(5);
 
+#[cfg(unix)]
 #[test]
 fn unapproved_interpreter_lease_issue_is_refused() {
     // Given a pinned shell with no explicit owner acknowledgement.
@@ -39,6 +41,159 @@ fn unapproved_interpreter_lease_issue_is_refused() {
     });
     // When / Then issuance itself refuses the purpose.
     assert!(matches!(result, Err(LeaseError::InterpreterNotApproved)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_issued_lease_carries_a_pinned_exec_that_agents_cannot_request() {
+    // Given: an owner-authored pinned exec over a non-interpreter program.
+    let harness = Harness::with_config(accepting(), Duration::from_secs(2));
+    let id = ItemId::try_from("55555555-5555-4555-8555-555555555555".to_owned()).expect("item id");
+    harness
+        .broker
+        .owner_item_add(&ItemInput {
+            id: Some(id.clone()),
+            kind: ItemKind::ApiKey,
+            title: "exec target".into(),
+            username: None,
+            secret: "hidden".into(),
+            origin: None,
+            tags: vec!["exec".to_owned()],
+        })
+        .expect("add item");
+    let program = std::fs::canonicalize("/bin/echo").expect("canonical echo");
+    let purpose = keyferryx_core::lease::LeasePurpose::exec(keyferryx_core::lease::ExecLeaseInput {
+        program_path: program,
+        argv_template: Vec::new(),
+        env_name: "KEYFERRYX_SECRET".to_owned(),
+        interpreter_approved: false,
+    })
+    .expect("validated exec purpose");
+    // When: the owner issues it through the presence-gated owner API.
+    let grant = harness
+        .broker
+        .owner_issue_lease(&id, "agent:cli:exec", &purpose, false)
+        .expect("owner issues the lease");
+    // Then: the token verifies with that purpose bound and the item readable.
+    let store = harness.broker.store_for_test().expect("store");
+    let leases = harness
+        .broker
+        .lease_state_for_test(&store)
+        .expect("lease state");
+    let verified = keyferryx_core::lease::decode_verified(&grant.token, &leases)
+        .expect("issued token verifies and is registered");
+    assert!(matches!(
+        verified.purpose,
+        keyferryx_core::lease::Purpose::Exec { .. }
+    ));
+    assert_eq!(verified.item_id.to_string(), id.to_string());
+    assert_eq!(verified.principal, "agent:cli:exec");
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_issue_lease_requires_presence_and_refuses_unacknowledged_interpreter() {
+    // Given: a broker that approves both seeding writes (item add and policy apply are each
+    // presence-gated) and then denies presence for the issuance itself.
+    let presence = Arc::new(ScriptedPresence::new(
+        std::iter::repeat_with(|| Ok(PresenceMethod::Scripted))
+            .take(2)
+            .chain(std::iter::repeat_with(|| Err(PresenceError::Denied)).take(8)),
+    ));
+    let harness = Harness::with_config(presence, Duration::from_secs(2));
+    let id = ItemId::try_from("66666666-6666-4666-8666-666666666666".to_owned()).expect("item id");
+    harness
+        .broker
+        .owner_item_add(&ItemInput {
+            id: Some(id.clone()),
+            kind: ItemKind::Note,
+            title: "target".into(),
+            username: None,
+            secret: "hidden".into(),
+            origin: None,
+            tags: Vec::new(),
+        })
+        .expect("add item");
+    let purpose = keyferryx_core::lease::Purpose::SshAskpass {
+        host: "git.example.test".to_owned(),
+    };
+    harness
+        .broker
+        .owner_policy_apply(
+            r#"
+[[rule]]
+match = { principal = "*", machine = "*", item = "*", purpose = "ssh" }
+action = "allow"
+ttl = "15m"
+max_uses = 2
+"#,
+        )
+        .expect("policy allows ssh");
+    // When: issuance is attempted without a successful presence check.
+    let error = harness
+        .broker
+        .owner_issue_lease(&id, "agent:cli:ssh", &purpose, false)
+        .expect_err("presence denial must block issuance");
+    // Then: it fails closed before any token exists.
+    assert!(matches!(error, BrokerError::Presence(_)));
+    assert!(matches!(
+        harness.broker.owner_audit_tail(8),
+        Ok(lines) if lines.iter().all(|line| !line.contains("lease_issued"))
+    ));
+    harness.broker.shutdown().await.expect("shutdown");
+
+    // And an accepting broker still refuses an unacknowledged interpreter.
+    let accepting_harness = Harness::with_config(accepting(), Duration::from_secs(2));
+    accepting_harness
+        .broker
+        .owner_item_add(&ItemInput {
+            id: Some(id.clone()),
+            kind: ItemKind::Note,
+            title: "target".into(),
+            username: None,
+            secret: "hidden".into(),
+            origin: None,
+            tags: Vec::new(),
+        })
+        .expect("add item");
+    let shell = std::fs::canonicalize("/bin/sh").expect("canonical sh");
+    let interpreter =
+        keyferryx_core::lease::LeasePurpose::exec(keyferryx_core::lease::ExecLeaseInput {
+            program_path: shell,
+            argv_template: Vec::new(),
+            env_name: "KEYFERRYX_SECRET".to_owned(),
+            interpreter_approved: true,
+        })
+        .expect("interpreter purpose is constructible when acknowledged");
+    let error = accepting_harness
+        .broker
+        .owner_issue_lease(&id, "agent:cli:exec", &interpreter, false)
+        .expect_err("unacknowledged interpreter must be refused");
+    assert!(matches!(error, BrokerError::InterpreterRefused));
+    let acknowledged = accepting_harness
+        .broker
+        .owner_issue_lease(&id, "agent:cli:exec", &interpreter, true)
+        .expect("acknowledged interpreter issues");
+    let store = accepting_harness.broker.store_for_test().expect("store");
+    let leases = accepting_harness
+        .broker
+        .lease_state_for_test(&store)
+        .expect("lease state");
+    let verified = keyferryx_core::lease::decode_verified(&acknowledged.token, &leases)
+        .expect("acknowledged token verifies");
+    assert!(matches!(
+        verified.purpose,
+        keyferryx_core::lease::Purpose::Exec {
+            interpreter_approved: true,
+            ..
+        }
+    ));
+    accepting_harness
+        .broker
+        .shutdown()
+        .await
+        .expect("shutdown");
 }
 
 fn accepting() -> Arc<ScriptedPresence> {
@@ -75,6 +230,9 @@ impl Harness {
         std::fs::create_dir_all(&home).expect("create home");
         let device = DeviceId::new();
         let config = if cfg!(target_os = "linux") {
+            // The broker identity is created in this test process, so it needs the same
+            // explicit fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
+            std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
             let store = Arc::new(FileStore::new(&home).expect("file identity store"));
             BrokerConfig::new(home.clone(), device, store)
         } else {
@@ -824,6 +982,9 @@ async fn tampered_policy_is_audited_at_start() {
         )
         .expect("tamper policy row");
     drop(connection);
+    // The identity is created in this test process, so it needs the same explicit
+    // fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
+    std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
     let store = Arc::new(FileStore::new(&home).expect("file identity store"));
     let device = DeviceId::new();
     // When: the broker starts over the tampered vault.

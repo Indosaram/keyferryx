@@ -1,8 +1,57 @@
 # Sources
 
-This is the reference index for competitor and security-adjacent claims in [comparison.md](comparison.md) and [threat-model.md](threat-model.md). Every URL below comes from the verified research result `st_01a22565.txt`. All sources were accessed on 2026-11-28. The verified research file `st_01a22565.txt` labels its captures 2026-11-29; this index uses the task's required access date of 2026-11-28 and does not claim a capture time more precise than that date.
+This is the reference index for competitor and security-adjacent claims in
+[comparison.md](comparison.md) and [THREAT_MODEL.md](../THREAT_MODEL.md).
 
 Keyferryx claims about its own implementation are cited to local source files, not to this index.
+
+## Access status
+
+Three dates are in play and they must not be confused.
+
+- **`2026-11-29`** is the capture date of the research artifact `st_01a22565.txt`, which is where
+  the URL list and the quoted wording came from. The prose in `comparison.md`, `README.md`, and
+  `THREAT_MODEL.md` was written from that artifact, not from a live browsing session.
+- **`2026-11-30`** is a live re-fetch of all 31 URLs below, performed on a build host, never on
+  the authoring Mac. Every ID returned HTTP `200`.
+- **`2026-12-01`** is a second live re-fetch of all 31 URLs, run from the authoring Mac. Every ID
+  returned HTTP `200`. This date exists because the earlier pass ran on a different machine and a
+  reader should not have to infer that.
+
+Every re-fetch was a reachability and liveness check: it proves each URL still resolves and that
+the page still exists at that address, and it does not re-prove every quoted sentence. Where a
+claim depends on exact wording, the quoted text in an entry is what was carried over from the
+artifact; the 200 confirms the page is still there to check it against.
+
+All 31 entries below were covered by all three dates. There is no per-entry date field because the
+three fetches were whole-file passes over the same list, not per-URL spot checks: an entry's access
+date is the date of the pass that included it, and every pass included every entry. If a future
+pass covers only some URLs, say which in a new subsection instead of leaving the reader to guess.
+
+### Fetch record, 2026-11-30
+
+- Host: `omarchy`, Linux, reached through `scripts/build-remote.sh`.
+- Method: `curl -sSL -o /dev/null -w '%{http_code}' --max-time 25` per URL, one request each,
+  first pass starting `2026-11-30T14:21:43Z`.
+- Result: 27 of 31 returned `200` on the first pass. `B2`, `B3`, `O2`, and `O3` returned `503`,
+  which is GitHub's rate-limit response for rapid sequential blob requests. All four were
+  retried after a pause and returned `200` on every subsequent attempt, confirmed in a final
+  pass at `2026-11-30T14:23:33Z`.
+- Nothing was fetched from the authoring machine, and no page content was edited as a result.
+
+### Fetch record, 2026-12-01
+
+- Host: the authoring Mac. Unlike the 2026-11-30 pass, no build host was involved; a plain
+  link-reachability check has no reason to need one.
+- Method: `curl -sSL -o /dev/null -w '%{http_code}' --max-time 25` per URL, one request each,
+  sequential, with a `keyferryx-docs-linkcheck/1.0` user agent.
+- Result: 26 of 31 returned `200` on the first pass. `O2`, `O3`, `O4`, `I5`, and `I6` returned
+  `503`, which is GitHub rate limiting on rapid sequential blob requests. Each was retried once
+  after a pause and all five returned `200`. Final tally: 31 of 31 at `200`.
+- No page content was edited as a result, and no claim was added or removed on the strength of a
+  status code alone.
+
+Re-run this check before publishing, and update the date above when you do.
 
 ## 1Password
 

@@ -6,17 +6,19 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use keyferryx::mcp::{serve_agent_client, McpAgentClient, SocketAgentClient};
+use keyferryx::mcp::{serve_agent_client, McpAgentClient};
 use keyferryx_core::identity::{DeviceId, IdentityError, IdentityStore, MemoryStore, Secret};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::broker::DEFAULT_APPROVAL_TIMEOUT;
 use keyferryx_core::service::owner::ItemInput;
+use keyferryx_core::service::transport::Endpoint;
 use keyferryx_core::service::{Broker, BrokerConfig, Envelope, Reply};
 use keyferryx_core::store::{ItemId, ItemKind};
 use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion};
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
 use tokio::io::{duplex, AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 const CANARY: &str = "KFX-CANARY-7f3a9";
@@ -61,32 +63,89 @@ impl BrokerClient {
 impl McpAgentClient for BrokerClient {
     fn call(
         &self,
-        mut request: Envelope,
+        request: Envelope,
     ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
         Box::pin(async move {
-            let (reader, mut writer) = tokio::io::split(
-                UnixStream::connect(self.broker.home().join("agent.sock"))
+            #[cfg(unix)]
+            let (reader, mut writer, transport_token) = {
+                let stream = UnixStream::connect(self.broker.home().join("agent.sock"))
                     .await
-                    .map_err(io::Error::other)?,
-            );
+                    .map_err(io::Error::other)?;
+                let (reader, writer) = tokio::io::split(stream);
+                (reader, writer, None::<String>)
+            };
+            #[cfg(not(unix))]
+            let (reader, mut writer, transport_token) = {
+                let text = std::fs::read_to_string(self.broker.home().join("agent.port"))?;
+                let (port, token) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+                let port: u16 = port.trim().parse().map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid agent port file")
+                })?;
+                let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+                let (reader, writer) = tokio::io::split(stream);
+                (reader, writer, Some(token.trim().to_owned()))
+            };
             let mut reader = BufReader::new(reader);
             if request.method == "hello" {
-                request.params["capability"] = json!(self.capability);
+                let mut hello = request;
+                hello.params["capability"] = json!(self.capability);
+                if let Some(token) = &transport_token {
+                    hello.params["transport_token"] = json!(token);
+                }
+                return exchange(&mut reader, &mut writer, &hello).await;
             }
-            let line = serde_json::to_string(&request).map_err(io::Error::other)?;
-            writer
-                .write_all(format!("{line}\n").as_bytes())
-                .await
-                .map_err(io::Error::other)?;
-            writer.flush().await.map_err(io::Error::other)?;
-            let mut reply = String::new();
-            tokio::time::timeout(STEP, reader.read_line(&mut reply))
-                .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))?
-                .map_err(io::Error::other)?;
-            serde_json::from_str(&reply).map_err(io::Error::other)
+            let mut hello = Envelope {
+                id: format!("{}-hello", request.id),
+                method: "hello".to_owned(),
+                params: json!({ "capability": self.capability }),
+            };
+            if let Some(token) = &transport_token {
+                hello.params["transport_token"] = json!(token);
+            }
+            let greeting = exchange(&mut reader, &mut writer, &hello).await?;
+            if greeting.error.is_some() {
+                return Err(io::Error::other("broker hello failed"));
+            }
+            exchange(&mut reader, &mut writer, &request).await
         })
     }
+}
+
+async fn exchange<R, W>(
+    reader: &mut BufReader<R>,
+    writer: &mut W,
+    request: &Envelope,
+) -> io::Result<Reply>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let line = serde_json::to_string(request).map_err(io::Error::other)?;
+    writer
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .map_err(io::Error::other)?;
+    writer.flush().await.map_err(io::Error::other)?;
+    let mut reply = String::new();
+    tokio::time::timeout(STEP, reader.read_line(&mut reply))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker reply timeout"))??;
+    serde_json::from_str(&reply).map_err(io::Error::other)
+}
+
+#[cfg(unix)]
+fn test_endpoints(home: &std::path::Path) -> Vec<Box<dyn Endpoint>> {
+    keyferryx_core::service::default_endpoints(home).expect("endpoints")
+}
+
+#[cfg(not(unix))]
+fn test_endpoints(home: &std::path::Path) -> Vec<Box<dyn Endpoint>> {
+    use keyferryx_core::service::transport::TcpEndpoint;
+    let token = TcpEndpoint::token_hex().expect("transport token");
+    vec![
+        Box::new(TcpEndpoint::new(0, home, token.clone(), true)),
+        Box::new(TcpEndpoint::new(0, home, token, false)),
+    ]
 }
 
 struct Harness {
@@ -110,7 +169,7 @@ impl Harness {
             64
         ]));
         let broker = Broker::start(config, presence).expect("broker start");
-        let endpoints = keyferryx_core::service::default_endpoints(home.path()).expect("endpoints");
+        let endpoints = test_endpoints(home.path());
         let listeners = keyferryx_core::service::start_all(Arc::clone(&broker), endpoints)
             .await
             .expect("listeners");
@@ -125,10 +184,12 @@ impl Harness {
         BrokerClient::new(Arc::clone(&self.broker))
     }
 
+    #[cfg(unix)]
     fn home_path(&self) -> std::path::PathBuf {
         self._home.path().to_owned()
     }
 
+    #[cfg(unix)]
     fn audit_tail(&self, count: usize) -> Vec<String> {
         self.broker.owner_audit_tail(count).expect("audit tail")
     }
@@ -428,7 +489,8 @@ action = "allow"
         .broker
         .owner_mint_session_capability(principal)
         .expect("mint session capability");
-    let client = SocketAgentClient::new(harness.home_path(), Some(capability), None);
+    let home = harness.home_path();
+    let client = keyferryx::mcp::SocketAgentClient::new(home, Some(capability), None);
     let client = connect(Arc::new(client)).await;
 
     // When: request_access runs through the real SocketAgentClient.

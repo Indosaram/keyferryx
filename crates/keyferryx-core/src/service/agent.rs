@@ -257,7 +257,7 @@ async fn request_lease(
     };
     let outcome = match decision {
         PolicyDecision::Allow { .. } => broker
-            .issue_lease(&context, context.ttl, context.max_uses)
+            .issue_lease(&context, context.ttl, context.max_uses, None)
             .map(ApprovalOutcome::Lease)?,
         PolicyDecision::Ask { .. } => broker.await_approval(info, Some(context.clone())).await?,
         PolicyDecision::Deny { .. } => return Err(BrokerError::Denied),
@@ -462,7 +462,7 @@ async fn browser_fill(
             };
             let outcome = match decision {
                 PolicyDecision::Allow { .. } => broker
-                    .issue_lease(&context, context.ttl, context.max_uses)
+                    .issue_lease(&context, context.ttl, context.max_uses, None)
                     .map(ApprovalOutcome::Lease)?,
                 PolicyDecision::Ask { .. } => {
                     broker.await_approval(info, Some(context.clone())).await?
@@ -499,8 +499,8 @@ async fn browser_fill(
             lease_id: grant.lease_id,
         })
         .await;
-    let result = match outcome {
-        Ok(result) => result,
+    let filled = match outcome {
+        Ok(outcome) => outcome.filled,
         Err(error) => {
             broker.record_denied(
                 Event::LeaseDenied,
@@ -509,7 +509,11 @@ async fn browser_fill(
                 Some(grant.lease_id),
                 "browser_fill_failed",
             )?;
-            return Err(error);
+            // Handler text never reaches the agent: it may quote the secret.
+            let _ = error;
+            return Err(BrokerError::Transport(
+                "browser fill failed in the host".to_owned(),
+            ));
         }
     };
     broker.record(
@@ -522,10 +526,10 @@ async fn browser_fill(
     )?;
     Ok(json!({
         "ok": true,
+        "filled": filled,
         "lease_id": grant.lease_id,
         "item_id": item_id,
         "origin": origin,
-        "result": result,
     }))
 }
 

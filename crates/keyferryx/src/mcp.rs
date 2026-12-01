@@ -115,22 +115,43 @@ impl McpAgentClient for SocketAgentClient {
             let path = self.home.join("agent.sock");
             #[cfg(not(unix))]
             let path = self.home.join("agent.port");
-            let (reader, mut writer) = {
+            let (reader, mut writer, file_token) = {
                 #[cfg(unix)]
-                let stream = tokio::net::UnixStream::connect(&path).await?;
+                {
+                    let stream = tokio::net::UnixStream::connect(&path).await?;
+                    let (reader, writer) = tokio::io::split(stream);
+                    (reader, writer, String::new())
+                }
                 #[cfg(not(unix))]
-                let stream = {
-                    let port = tokio::fs::read_to_string(&path).await?;
+                {
+                    // std, not tokio::fs: this crate does not enable the `tokio/fs` feature.
+                    // The file holds `<port>\n<transport token>\n`; the loopback surface
+                    // rejects a hello without that token, so both lines are needed.
+                    let text = std::fs::read_to_string(&path)?;
+                    let (port, token) = text.split_once('\n').unwrap_or((text.as_str(), ""));
                     let port: u16 = port.trim().parse().map_err(|_| {
                         io::Error::new(io::ErrorKind::InvalidData, "invalid agent port file")
                     })?;
-                    tokio::net::TcpStream::connect(("127.0.0.1", port)).await?
-                };
-                tokio::io::split(stream)
+                    let token = token.trim().to_owned();
+                    let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+                    let (reader, writer) = tokio::io::split(stream);
+                    (reader, writer, token)
+                }
             };
+            let transport_token = self
+                .transport_token
+                .clone()
+                .or_else(|| (!file_token.is_empty()).then_some(file_token));
             let mut reader = tokio::io::BufReader::new(reader);
 
-            if request.method != "hello" {
+            if request.method == "hello" {
+                if let Some(capability) = &self.capability {
+                    request.params["capability"] = json!(capability);
+                }
+                if let Some(token) = &transport_token {
+                    request.params["transport_token"] = json!(token);
+                }
+            } else {
                 let mut hello = Envelope {
                     id: format!("{}-hello", request.id),
                     method: "hello".to_owned(),
@@ -139,17 +160,12 @@ impl McpAgentClient for SocketAgentClient {
                 if let Some(capability) = &self.capability {
                     hello.params["capability"] = json!(capability);
                 }
-                if let Some(token) = &self.transport_token {
+                if let Some(token) = &transport_token {
                     hello.params["transport_token"] = json!(token);
                 }
                 let greeting = Self::roundtrip(&mut reader, &mut writer, hello).await?;
                 if greeting.error.is_some() {
                     return Err(io::Error::other("broker hello failed"));
-                }
-            } else if let Some(capability) = &self.capability {
-                request.params["capability"] = json!(capability);
-                if let Some(token) = &self.transport_token {
-                    request.params["transport_token"] = json!(token);
                 }
             }
 

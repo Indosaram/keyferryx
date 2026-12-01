@@ -2,6 +2,7 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use rusqlite::Connection;
@@ -32,6 +33,14 @@ CREATE TABLE IF NOT EXISTS meta (
     value BLOB NOT NULL
 );
 ";
+
+/// Bounded wait for another connection's write lock.
+///
+/// Rollback journalling is deliberate: `vault.db` is one file an operator can copy,
+/// and a `WAL` vault copied that way loses the commits still in `-wal`. `DELETE`
+/// mode instead takes a whole-database lock, so without a busy timeout a second
+/// connection fails instantly with `SQLITE_BUSY`; this bound makes writers queue.
+pub(super) const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 
 /// Returns `KEYFERRYX_HOME` or `dirs::data_dir()/keyferryx`.
 ///
@@ -66,6 +75,8 @@ pub(super) fn connect(home: &Path) -> Result<Connection, StoreError> {
     }
     let path = home.join("vault.db");
     let connection = Connection::open(&path)?;
+    // Must precede the schema batch: DDL takes the write lock too.
+    connection.busy_timeout(BUSY_TIMEOUT)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

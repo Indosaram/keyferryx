@@ -1,0 +1,21 @@
+// markdownlint-cli2 configuration for keyferryx.
+//
+// MD013 (line length) is disabled on purpose. These documents are read on
+// GitHub and in editors with soft wrap, and they are dense with long
+// identifiers, file paths, and tables. Wrapping prose at 80 columns would
+// reflow every paragraph in the security documents without making a single
+// claim easier to check, and it fights the comparison tables where a cell is
+// one sentence. The rule that matters here is that every claim has a source,
+// not that a sentence stops at column 80.
+//
+// `.omo/` is ignored because it holds task evidence, not repository
+// documentation: agent transcripts, logs captured verbatim from build hosts, and
+// manifest files that quote tool output. Linting them would force edits into
+// preserved evidence, which is exactly what must not happen. Everything a reader
+// of the repository sees is linted.
+{
+  "config": {
+    "MD013": false
+  },
+  "ignores": [".omo/**"]
+}

@@ -6,13 +6,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use keyferryx_core::audit::{Event, Record};
-use keyferryx_core::identity::{load_for_broker, AclStrength, DeviceId, MemoryStore};
+use keyferryx_core::identity::{
+    load_for_broker, record_acl_strength, AclStrength, DeviceId, MemoryStore,
+};
 use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::{dispatch_owner, ItemInput};
 use keyferryx_core::service::protocol::Principal;
 use keyferryx_core::service::{
     agent, Broker, BrokerConfig, BrokerError, BrowserFillFuture, BrowserFillHandler,
-    BrowserFillRequest,
+    BrowserFillOutcome, BrowserFillRequest,
 };
 use keyferryx_core::store::{Device, ItemId, ItemKind, Store, StoreError, UnixSeconds};
 use serde_json::{json, Value};
@@ -22,9 +24,6 @@ use uuid::Uuid;
 const STEP: Duration = Duration::from_secs(10);
 const SECRET: &str = "KFX-BROWSER-CANARY-91f2";
 const ORIGIN: &str = "https://mail.example";
-/// Broker-home marker recording the identity ACL actually applied.
-const ACL_MARKER_FILE: &str = "identity-acl";
-
 fn accepting() -> Arc<ScriptedPresence> {
     Arc::new(ScriptedPresence::new(
         std::iter::repeat_with(|| Ok(PresenceMethod::Scripted)).take(32),
@@ -58,7 +57,7 @@ impl BrowserFillHandler for RecordingHandler {
     fn execute_fill<'a>(
         &'a self,
         request: BrowserFillRequest,
-    ) -> BrowserFillFuture<'a, serde_json::Value> {
+    ) -> BrowserFillFuture<'a, BrowserFillOutcome> {
         Box::pin(async move {
             if request.secret.is_empty() {
                 return Err(BrokerError::Transport("empty secret".to_owned()));
@@ -69,7 +68,7 @@ impl BrowserFillHandler for RecordingHandler {
                 request.origin.clone(),
                 request.principal.clone(),
             ));
-            Ok(json!({ "filled": true }))
+            Ok(BrowserFillOutcome { filled: true })
         })
     }
 }
@@ -307,7 +306,8 @@ async fn browser_fill_runs_policy_approval_and_returns_no_secret() {
     assert_eq!(result["item_id"], json!(item.to_string()));
     assert_eq!(result["origin"], json!(ORIGIN));
     assert!(result["lease_id"].is_string());
-    assert_eq!(result["result"]["filled"], json!(true));
+    assert_eq!(result["filled"], json!(true));
+    assert!(result.get("result").is_none());
     assert!(!reply.to_string().contains(SECRET), "secret leaked");
     assert_eq!(harness.handler.secrets_seen.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -523,15 +523,14 @@ async fn append_audit_record_extends_the_signed_chain() {
 #[tokio::test]
 async fn acl_degraded_is_surfaced_and_audited_at_start() {
     let home = Harness::home();
-    std::fs::write(home.join(ACL_MARKER_FILE), "default").expect("write marker");
-    let config = BrokerConfig::new(
-        home.clone(),
-        DeviceId::new(),
-        Arc::new(MemoryStore::default()),
-    )
-    .approval_timeout(Duration::from_millis(200))
-    .presence_timeout(Duration::from_millis(200))
-    .machine_id("upstream-machine".to_owned());
+    let store = Arc::new(MemoryStore::default());
+    let device = DeviceId::new();
+    let identity = load_for_broker(store.as_ref(), device).expect("identity");
+    record_acl_strength(&home, &identity, AclStrength::Default).expect("record default marker");
+    let config = BrokerConfig::new(home.clone(), device, Arc::clone(&store) as Arc<_>)
+        .approval_timeout(Duration::from_millis(200))
+        .presence_timeout(Duration::from_millis(200))
+        .machine_id("upstream-machine".to_owned());
     let broker = Broker::start(config, accepting()).expect("broker start");
     assert!(broker.acl_degraded());
     let status = call(&broker, "agent", "status", json!({})).await;
@@ -542,13 +541,9 @@ async fn acl_degraded_is_surfaced_and_audited_at_start() {
         .any(|line| line.contains("acl_default_fallback")));
     broker.shutdown().await.expect("shutdown");
 
-    std::fs::write(home.join(ACL_MARKER_FILE), "binary_scoped").expect("write marker");
-    let config = BrokerConfig::new(
-        home.clone(),
-        DeviceId::new(),
-        Arc::new(MemoryStore::default()),
-    )
-    .machine_id("upstream-machine".to_owned());
+    record_acl_strength(&home, &identity, AclStrength::BinaryScoped).expect("record scoped marker");
+    let config = BrokerConfig::new(home.clone(), device, Arc::clone(&store) as Arc<_>)
+        .machine_id("upstream-machine".to_owned());
     let broker = Broker::start(config, accepting()).expect("broker start");
     assert!(!broker.acl_degraded());
     assert_eq!(AclStrength::BinaryScoped.degradation_reason(), None);

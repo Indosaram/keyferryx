@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+#[cfg(unix)]
+use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 use super::{Error, Surface};
 
@@ -60,11 +62,7 @@ async fn call_socket(surface: Surface, method: &str, params: Value) -> Result<Va
     #[cfg(not(unix))]
     let reply = {
         use tokio::net::TcpStream;
-        let token = transport_token(&home, surface)?;
-        let port = match surface {
-            Surface::Agent => 27_741,
-            Surface::Owner => 27_742,
-        };
+        let (port, token) = port_and_token(&home, surface)?;
         let mut stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .map_err(|error| Error::BrokerUnavailable(error.to_string()))?;
@@ -113,10 +111,18 @@ pub fn port_path(home: &Path, surface: Surface) -> PathBuf {
 }
 
 #[cfg(not(unix))]
-fn transport_token(home: &Path, surface: Surface) -> Result<String, Error> {
-    std::fs::read_to_string(port_path(home, surface))
-        .map(|text| text.trim().to_owned())
-        .map_err(|error| Error::BrokerUnavailable(error.to_string()))
+fn port_and_token(home: &Path, surface: Surface) -> Result<(u16, String), Error> {
+    let text = std::fs::read_to_string(port_path(home, surface))
+        .map_err(|error| Error::BrokerUnavailable(error.to_string()))?;
+    let mut lines = text.lines();
+    let port = lines
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| Error::BrokerUnavailable("invalid port file".to_owned()))?;
+    let token = lines.next().unwrap_or_default().trim().to_owned();
+    Ok((port, token))
 }
 
 #[cfg(unix)]

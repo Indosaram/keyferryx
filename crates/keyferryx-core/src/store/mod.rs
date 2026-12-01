@@ -45,6 +45,9 @@ pub enum StoreError {
     /// The item id is already present.
     #[error("item already exists")]
     AlreadyExists,
+    /// A sync record came from a device that is not enrolled and active.
+    #[error("sync record writer is not an active device")]
+    SyncUnauthenticated,
     /// Encryption needs at least one recipient.
     #[error("at least one recipient is required")]
     NoRecipients,

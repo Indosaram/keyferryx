@@ -11,7 +11,9 @@ mod runtime;
 mod transport;
 
 pub use model::*;
-pub use transport::{broker_error, socket_path, ClientTransport, SocketTransport};
+#[cfg(unix)]
+pub use transport::socket_path;
+pub use transport::{broker_error, ClientTransport, SocketTransport};
 
 use std::env;
 use std::ffi::{OsStr, OsString};

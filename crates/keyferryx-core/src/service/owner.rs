@@ -20,12 +20,14 @@ use crate::lease::{
     Purpose,
 };
 use crate::presence::{PresenceError, PresenceMethod};
+use crate::policy::PolicyDecision;
 use crate::store::{Item, ItemId, ItemKind, SecretString};
 
 use super::agent::resolve_approval;
 use super::broker::{confirmation_method, secret_from, Broker, BrokerError, LeaseContext};
 use super::protocol::{
-    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, ItemSummary, Reply,
+    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, ItemSummary, LeaseGrant,
+    Reply,
 };
 
 /// Target accepted by the emergency revoke operation.
@@ -96,7 +98,7 @@ impl Broker {
                             &info.principal,
                             info.item_id.clone(),
                             None,
-                            presence_denial_reason(&error),
+                            super::broker::presence_denial_reason(&error),
                         )?;
                     }
                     return Err(BrokerError::Presence(error));
@@ -120,7 +122,7 @@ impl Broker {
                 &info.principal,
                 info.item_id.clone(),
                 None,
-                "presence_denied",
+                "owner_rejected",
             )?;
             ApprovalOutcome::Rejected { timeout: false }
         };
@@ -171,6 +173,7 @@ impl Broker {
                     &context,
                     ttl,
                     context.max_uses,
+                    approver,
                 )?))
             }
             None => {
@@ -440,8 +443,10 @@ impl Broker {
     /// Returns the last `count` audit lines, without secrets.
     ///
     /// # Errors
-    /// Returns filesystem errors.
+    /// Returns the first chain integrity failure, so a tampered log is never
+    /// presented as if it were a verified history, plus filesystem errors.
     pub fn owner_audit_tail(&self, count: usize) -> Result<Vec<String>, BrokerError> {
+        self.audit()?.verify()?;
         let path = self.home().join("audit.jsonl");
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
@@ -489,7 +494,7 @@ impl Broker {
         getrandom::fill(&mut bytes).map_err(|error| BrokerError::Transport(error.to_string()))?;
         let capability = BASE64.encode(bytes);
         let digest = hex::encode(Sha256::digest(capability.as_bytes()));
-        let mut capabilities = self.capabilities()?;
+        let mut capabilities = self.capabilities_for_repair()?;
         capabilities.entries.insert(digest, principal.to_owned());
         self.save_capabilities(&capabilities)?;
         Ok(capability)
@@ -500,7 +505,7 @@ impl Broker {
     /// # Errors
     /// Returns persistence failures.
     pub fn owner_revoke_session_capability(&self, principal: &str) -> Result<(), BrokerError> {
-        let mut capabilities = self.capabilities()?;
+        let mut capabilities = self.capabilities_for_repair()?;
         capabilities.entries.retain(|_, value| value != principal);
         self.save_capabilities(&capabilities)?;
         self.record(Event::Revoked, "owner", None, None, None, None)?;
@@ -513,6 +518,119 @@ impl Broker {
         self.device_id()
     }
 
+    /// Issues a lease from an already-validated [`Purpose`] and records exactly one event.
+    ///
+    /// This is the only path that can carry a pinned `Exec` (program, digest, argv,
+    /// env name) from outside the crate; the agent surface rebuilds a purpose from
+    /// its own wire shape and must wait for approval, so an agent cannot mint one.
+    ///
+    /// Policy is re-evaluated here on the signed policy in force, so a caller holding
+    /// a stale decision cannot issue. `Deny` and `Ask` are both refusals: this method
+    /// never prompts and never blocks, because the caller owns the prompt and needs
+    /// the audit trail to match its own decision. On success the caller-supplied
+    /// `ttl` and `max_uses` are used, so a remote surface can express its own window.
+    ///
+    /// # Errors
+    /// Returns [`BrokerError::Denied`] for a policy `Deny` or `Ask`,
+    /// [`BrokerError::BadRequest`] for an empty principal or an invalid window, plus
+    /// store, lease and audit failures. Every refusal that policy caused is audited
+    /// as [`Event::LeaseDenied`] with the principal, item, purpose kind and reason.
+    pub fn issue_audited_lease(
+        &self,
+        principal: &str,
+        item_id: &ItemId,
+        purpose: Purpose,
+        ttl: Duration,
+        max_uses: u32,
+        approver: Option<&str>,
+    ) -> Result<LeaseGrant, BrokerError> {
+        if principal.trim().is_empty() {
+            return Err(BrokerError::BadRequest(
+                "principal must not be empty".to_owned(),
+            ));
+        }
+        let decision = self.evaluate(principal, item_id, &purpose)?;
+        let denial = match decision {
+            PolicyDecision::Deny { reason } => Some(reason),
+            PolicyDecision::Ask { .. } => Some("policy_ask_requires_owner_prompt".to_owned()),
+            PolicyDecision::Allow { .. } => None,
+        };
+        if let Some(reason) = denial {
+            self.record_denied_with_purpose(
+                Event::LeaseDenied,
+                principal,
+                item_id,
+                &purpose,
+                &reason,
+            )?;
+            return Err(BrokerError::Denied);
+        }
+        let context = LeaseContext {
+            item_id: item_id.clone(),
+            principal: principal.to_owned(),
+            purpose,
+            max_uses,
+            ttl,
+        };
+        self.issue_lease(&context, ttl, max_uses, approver)
+    }
+
+    /// Issues a lease after owner presence, using the policy window on `Allow`
+    /// or the policy's default ask window when the owner is explicitly present.
+    ///
+    /// Unlike [`Self::issue_audited_lease`], this is an owner-authorized path: it
+    /// confirms presence itself, records the presence method as approver, and may
+    /// proceed through `Ask` because the owner is at the keyboard. `Deny` still
+    /// fails closed. Interpreters require an explicit acknowledgement.
+    ///
+    /// # Errors
+    /// Returns presence failures, [`BrokerError::InterpreterRefused`] when an
+    /// interpreter exec is not acknowledged, [`BrokerError::Denied`] on policy
+    /// deny, and store/lease/audit failures.
+    pub fn owner_issue_lease(
+        &self,
+        item_id: &ItemId,
+        principal: &str,
+        purpose: &Purpose,
+        interpreter_acknowledged: bool,
+    ) -> Result<LeaseGrant, BrokerError> {
+        if principal.trim().is_empty() {
+            return Err(BrokerError::BadRequest(
+                "principal must not be empty".to_owned(),
+            ));
+        }
+        let method = self.confirm_owner("issue lease")?;
+        if let Purpose::Exec { program_path, .. } = purpose {
+            if crate::lease::is_interpreter(program_path) && !interpreter_acknowledged {
+                return Err(BrokerError::InterpreterRefused);
+            }
+        }
+        let decision = self.evaluate(principal, item_id, purpose)?;
+        let (ttl, max_uses) = match decision {
+            PolicyDecision::Deny { reason } => {
+                self.record_denied_with_purpose(
+                    Event::LeaseDenied,
+                    principal,
+                    item_id,
+                    purpose,
+                    &reason,
+                )?;
+                return Err(BrokerError::Denied);
+            }
+            PolicyDecision::Allow { ttl, max_uses } | PolicyDecision::Ask { ttl, max_uses, .. } => {
+                (ttl, max_uses)
+            }
+        };
+        let context = LeaseContext {
+            item_id: item_id.clone(),
+            principal: principal.to_owned(),
+            purpose: purpose.clone(),
+            max_uses,
+            ttl,
+        };
+        self.issue_lease(&context, ttl, max_uses, Some(confirmation_method(method)))
+    }
+
     fn confirm_owner(&self, reason: &str) -> Result<PresenceMethod, BrokerError> {
         match self.presence.confirm(reason, self.config.presence_timeout) {
             Ok(method) => Ok(method),
@@ -522,18 +640,10 @@ impl Broker {
                 } else {
                     Event::LeaseDenied
                 };
-                self.record_denied(event, "owner", None, None, presence_denial_reason(&error))?;
+                self.record_denied(event, "owner", None, None, super::broker::presence_denial_reason(&error))?;
                 Err(BrokerError::Presence(error))
             }
         }
-    }
-}
-
-fn presence_denial_reason(error: &PresenceError) -> &'static str {
-    match error {
-        PresenceError::Denied => "presence_denied",
-        PresenceError::Timeout => "presence_timeout",
-        PresenceError::Unavailable(_) | PresenceError::Failed(_) => "presence_denied",
     }
 }
 
@@ -661,6 +771,44 @@ pub async fn dispatch_owner(
             Ok(json!({ "ok": true }))
         }
         "policy.show" => broker.owner_policy_show(),
+        "lease.issue" => {
+            let item_id = super::broker::parse_item_id(
+                params
+                    .get("item")
+                    .ok_or_else(|| BrokerError::BadRequest("item is required".into()))?,
+            )?;
+            let principal = params
+                .get("principal")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrokerError::BadRequest("principal is required".into()))?
+                .to_owned();
+            let purpose = params
+                .get("purpose")
+                .ok_or_else(|| BrokerError::BadRequest("purpose is required".into()))?;
+            let (_, purpose, _) = super::broker::parse_purpose(purpose)?;
+            let ttl = params
+                .get("ttl_seconds")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| BrokerError::BadRequest("ttl_seconds is required".into()))?;
+            let max_uses = params
+                .get("max_uses")
+                .and_then(Value::as_u64)
+                .and_then(|uses| u32::try_from(uses).ok())
+                .ok_or_else(|| BrokerError::BadRequest("max_uses is required".into()))?;
+            // The socket never trusts a caller-supplied approver: it collects the
+            // method from its own presence check so the audit row cannot be forged.
+            // An in-process caller prompts itself and passes what it collected.
+            let method = broker.confirm_owner("issue lease")?;
+            let grant = broker.issue_audited_lease(
+                &principal,
+                &item_id,
+                purpose,
+                Duration::from_secs(ttl),
+                max_uses,
+                Some(confirmation_method(method)),
+            )?;
+            Ok(serde_json::to_value(grant)?)
+        }
         "revoke" => {
             let target = parse_revoke_target(params)?;
             broker.owner_revoke(target)?;

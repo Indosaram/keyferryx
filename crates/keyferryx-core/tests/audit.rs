@@ -371,6 +371,7 @@ fn stats_count_events_only_inside_the_window() {
     assert!(!stats.denials_by_reason.contains_key("old-reason"));
     assert_eq!(stats.top_principals[0].key, "agent-a");
     assert_eq!(stats.top_items[0].key, "item-1");
+    assert_eq!(stats.machines, 1);
     assert!(stats.chain_verified);
     assert!(!serialized.contains("KFX-CANARY-7f3a9"));
 }
@@ -466,6 +467,7 @@ fn stats_report_zero_counts_for_an_empty_chain() {
     assert!(stats.denials_by_reason.is_empty());
     assert!(stats.top_principals.is_empty());
     assert!(stats.top_items.is_empty());
+    assert_eq!(stats.machines, 0);
     assert!(stats.chain_verified);
 }
 

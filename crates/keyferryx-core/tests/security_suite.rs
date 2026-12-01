@@ -15,4 +15,5 @@ mod security_suite {
     mod policy_integrity;
     mod presence_fail_closed;
     mod surface_isolation;
+    mod tamper_boundaries;
 }

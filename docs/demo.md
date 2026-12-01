@@ -94,11 +94,11 @@ In the owner terminal:
 Copy the approval `id` into `$APPROVAL_ID`, then reject it:
 
 ```sh
-./target/release/keyferryx reject "$APPROVAL_ID"
+./target/release/keyferryx reject "$APPROVAL_ID"; echo "reject exit: $?"
 wait "$REQUEST_PID"; echo "request exit: $?"
 ```
 
-Expected request exit code: 3 for rejection. The agent receives no lease and no value. `approve <id>` would ask for OS presence before granting; use `--ttl 120` to shorten a grant and `--interpreter-ok` only for a deliberately approved interpreter target. The highlight of the demo is the rejection: an injected instruction cannot pass the broker's presence gate.
+Expected request exit code: 3 for rejection. The agent receives no lease and no value. `reject` itself also exits 3, because a rejection is reported as a denial; print both statuses so the two 3s are not confused with a broken command. `approve <id>` would ask for OS presence before granting; use `--ttl 120` to shorten a grant and `--interpreter-ok` only for a deliberately approved interpreter target. The highlight of the demo is the rejection: an injected instruction cannot pass the broker's presence gate.
 
 If nobody decides within the broker timeout, the request exits 3 as well. A malformed `--purpose` exits 2. A raw agent-surface `reveal` call returns wire code `METHOD_NOT_AVAILABLE`, which `Error::from_code` maps to exit 4. The CLI `keyferryx reveal` command targets the owner socket and exits 3 when OS presence denies the reveal. An agent that supplies an invalid item id exits 2.
 
@@ -151,7 +151,15 @@ These codes come from `Error::exit_code` in `crates/keyferryx/src/cli/mod.rs`.
 
 ## Recording without leaking secrets
 
-Use a fake value such as `KFX-DEMO-CANARY-not-a-real-key`. After recording, search the cast for the canary and its base64 forms before publishing.
+If you add an item by hand for a recording, use a fake value such as
+`KFX-DEMO-CANARY-not-a-real-key`, and after recording search the cast for that string and its
+base64 forms before publishing.
+
+Note the string is `KFX-DEMO-CANARY`, not `KFX-CANARY`. The shorter token is what the test suite
+uses and what `launch/CHECKLIST.md` gate 6 greps for in binaries and logs; it is deliberately not
+a substring of the demo value, so a demo leak does not show up in that grep. `demo/demo.tape` does
+not add any item at all: it needs a real OS presence confirmation, so it never records a secret
+value even a fake one.
 
 With [asciinema](https://asciinema.org/):
 
@@ -175,11 +183,17 @@ Enter
 Sleep 1s
 ```
 
+[demo/demo.tape](../demo/demo.tape) is the full recording used for the launch demo: it lists an item, registers the injected request, polls for the pending approval, rejects it, and verifies the audit chain. It tracks the backgrounded request by PID and polls with a bound instead of sleeping, because `wait %1` needs job control a scripted shell does not have. It still requires a live daemon and an approved capability, and it never synthesizes a presence approval.
+
+The tape also refuses to record a misleading run. Before it creates anything it checks that the broker answers `list` and that at least one item exists, and it exits with a named message instead of continuing, because an unreachable daemon otherwise turns `ITEM` into an empty string and every later command fails with an error unrelated to the refusal being demonstrated. Its item lookup accepts both shapes `list --json` can return, the bare array and the `{"items": [...]}` fallback wrapper.
+
+The tape has not been rendered. `vhs` and `ttyd` are not installed on any host used for this work, `demo/demo.gif` does not exist, and no frame of it has been inspected. `launch/CHECKLIST.md` gate 9 records that as unverified rather than passed.
+
 Never put a session capability, lease token, or real key in the tape file. The presence prompt should be shown as a decision that the owner refuses; do not record a real biometric unlock.
 
 ## Related files
 
 - [README.md](../README.md) for the short pitch and CLI flag table.
 - [architecture.md](architecture.md) for where the broker enforces each step.
-- [threat-model.md](threat-model.md) for what this demo proves and what it does not.
+- [THREAT_MODEL.md](../THREAT_MODEL.md) for what this demo proves and what it does not.
 - [SECURITY.md](../SECURITY.md) for reporting and audit verification.

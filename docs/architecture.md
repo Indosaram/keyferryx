@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the code at commit `7ebdad7a`. It names modules so you can check each statement against the tree.
+This document describes the working tree on top of commit `eeabf635`, including the uncommitted capability-map work in `service/capability.rs`. It names modules so you can check each statement against the tree.
 
 ## Workspace crates
 
@@ -14,11 +14,12 @@ Core modules:
 | `crypto.rs` | age X25519 encryption and zeroizing decryption buffers |
 | `identity.rs`, `identity/macos.rs`, `identity/file.rs` | broker-only device identity, OS keystore, macOS binary-scoped ACL, Linux opt-in file fallback |
 | `store/` | SQLite ciphertext rows, item schema, device registry, rekey, Lamport versions |
-| `policy/` | strict TOML parse, glob and tag matchers, signed envelope, anti-rollback floor |
+| `policy/` | strict TOML parse, glob and tag matchers, signed envelope, monotonic revision floor (local, not durable anti-rollback) |
 | `lease/` | signed tokens, purpose constructors, exec pinning, HTTP purpose, revocation state and epoch |
 | `presence/` | one-decision OS confirmation trait and platform implementations |
 | `audit.rs` | signed hash chain, rotation, single-writer lock |
 | `service/` | broker state, agent and owner dispatch, exec, HTTP delivery, transport, endpoints |
+| `service/capability.rs` | Ed25519 envelope binding agent capability tokens to principals, device-bound, with a local revision floor |
 
 ## Broker startup and single writer
 
@@ -33,12 +34,12 @@ On Unix, `default_endpoints` creates two 0600 Unix sockets under the broker home
 - `<home>/agent.sock` for untrusted agent methods.
 - `<home>/owner.sock` for owner methods.
 
-The CLI resolves these in `keyferryx/src/cli/transport.rs`: `SocketTransport` chooses the socket by `Surface`, and the agent Unix endpoint checks the peer UID in `service/agent.rs` using `service/transport.rs`. The owner socket has no separate peer credential check in this commit; it relies on 0600 permissions and OS access control.
+The CLI resolves these in `keyferryx/src/cli/transport.rs`: `SocketTransport` chooses the socket by `Surface`. Both Unix listeners check the peer UID: the agent endpoint in `service/agent.rs` and the owner endpoint in `service/owner.rs`, through `verify_unix_peer` in `service/transport.rs`. The UID check restricts a connection to the same user, which every agent already is; it is not an authorization boundary against the agent. Owner authorization is the broker-side presence check, and 0600 permissions on the socket directory.
 
 The split is enforced in dispatch:
 
-- Agent: `hello`, `status`, `list_items`, `agent.register`, `request_lease`, `exec`, `http_request`, `lease_status`, `revoke_own`.
-- Owner dispatch today: `approvals.list`, `approvals.decide`, `item.add`, `item.update`, `item.delete`, `reveal`, `policy.apply`, `policy.show`, `revoke`, `audit.tail`, `audit.verify`, `audit.stats`. `devices`, `owner_items_list`, and `status` are called by the CLI but have no broker handler in this commit.
+- Agent: `hello`, `status`, `list_items`, `agent.register`, `request_lease`, `exec`, `http_request`, `browser_fill`, `lease_status`, `revoke_own`. `browser_fill` is parsed and dispatched, but without a host-installed fill handler it returns `UNSUPPORTED`; the standalone broker never installs one, so it is a Ferryx-host method in practice.
+- Owner dispatch today: `approvals.list`, `approvals.decide` (also accepted as `decide`), `item.add`, `item.update`, `item.delete`, `reveal`, `import`, `policy.apply`, `policy.show`, `lease.issue`, `revoke`, `audit.tail`, `audit.verify`, `audit.stats`, and `items.list` / `owner_items_list`. Three owner names the CLI can send have no broker handler in this commit: `status` (so `keyferryx init` exits 4), `devices`, and `policy.check`.
 - Owner names are explicitly listed in `is_forbidden_agent_method` and return `METHOD_NOT_AVAILABLE` on the agent surface.
 
 On Windows there are no Unix sockets. The broker binds loopback TCP ports 27741 for agent and 27742 for owner and writes `<home>/agent.port` and `<home>/owner.port` with a fresh 32-byte hex transport token. The client reads the token file, sends `hello` with `transport_token` first, and the broker compares it in constant time. Each new daemon start writes a new token.
@@ -75,4 +76,4 @@ Ferryx Wave 4 adds two capabilities on top of this core:
 
 The relay sees ciphertext and sealed offers, never a plaintext secret or a lease token on remote disk. The `rekey` primitive lives in `crates/keyferryx-core/src/store/rekey.rs`; the relay and SAS protocol live in the Ferryx host.
 
-See [threat-model.md](threat-model.md) for the trust boundaries this creates and [demo.md](demo.md) for the commands you can run today.
+See [THREAT_MODEL.md](../THREAT_MODEL.md) for the trust boundaries this creates and [demo.md](demo.md) for the commands you can run today.

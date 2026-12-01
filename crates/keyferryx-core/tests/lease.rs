@@ -58,6 +58,7 @@ fn vault<'a>(home: &Path, id: &'a Identity) -> Store<'a> {
     Store::open(home, id, &[id.recipient()]).unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn issue_refuses_unapproved_interpreter_purpose() {
     // Given

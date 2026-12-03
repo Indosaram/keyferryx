@@ -594,6 +594,36 @@ impl Broker {
         purpose: &Purpose,
         interpreter_acknowledged: bool,
     ) -> Result<LeaseGrant, BrokerError> {
+        self.owner_issue_lease_bounded(item_id, principal, purpose, interpreter_acknowledged, None)
+    }
+
+    /// [`Self::owner_issue_lease`] for a remote owner client that names a window.
+    ///
+    /// The requested `ttl` and `max_uses` only narrow what the policy grants, so a
+    /// caller can never widen a lease beyond its rule. Interpreter execs are refused
+    /// here because the socket has no acknowledgement channel.
+    ///
+    /// # Errors
+    /// As [`Self::owner_issue_lease`].
+    pub fn owner_issue_lease_within(
+        &self,
+        item_id: &ItemId,
+        principal: &str,
+        purpose: &Purpose,
+        ttl: Duration,
+        max_uses: u32,
+    ) -> Result<LeaseGrant, BrokerError> {
+        self.owner_issue_lease_bounded(item_id, principal, purpose, false, Some((ttl, max_uses)))
+    }
+
+    fn owner_issue_lease_bounded(
+        &self,
+        item_id: &ItemId,
+        principal: &str,
+        purpose: &Purpose,
+        interpreter_acknowledged: bool,
+        requested: Option<(Duration, u32)>,
+    ) -> Result<LeaseGrant, BrokerError> {
         if principal.trim().is_empty() {
             return Err(BrokerError::BadRequest(
                 "principal must not be empty".to_owned(),
@@ -620,6 +650,10 @@ impl Broker {
             PolicyDecision::Allow { ttl, max_uses } | PolicyDecision::Ask { ttl, max_uses, .. } => {
                 (ttl, max_uses)
             }
+        };
+        let (ttl, max_uses) = match requested {
+            Some((want_ttl, want_uses)) => (ttl.min(want_ttl), max_uses.min(want_uses)),
+            None => (ttl, max_uses),
         };
         let context = LeaseContext {
             item_id: item_id.clone(),
@@ -829,17 +863,17 @@ pub async fn dispatch_owner(
                 .and_then(Value::as_u64)
                 .and_then(|uses| u32::try_from(uses).ok())
                 .ok_or_else(|| BrokerError::BadRequest("max_uses is required".into()))?;
-            // The socket never trusts a caller-supplied approver: it collects the
-            // method from its own presence check so the audit row cannot be forged.
-            // An in-process caller prompts itself and passes what it collected.
-            let method = broker.confirm_owner("issue lease")?;
-            let grant = broker.issue_audited_lease(
-                &principal,
+            // The socket never trusts a caller-supplied approver: the owner path
+            // collects the method from its own presence check, so the audit row
+            // cannot be forged. Owner presence is what answers an `Ask` rule; a
+            // `Deny` still fails closed. The caller's window can only narrow the
+            // policy's.
+            let grant = broker.owner_issue_lease_within(
                 &item_id,
-                purpose,
+                &principal,
+                &purpose,
                 Duration::from_secs(ttl),
                 max_uses,
-                Some(confirmation_method(method)),
             )?;
             Ok(serde_json::to_value(grant)?)
         }

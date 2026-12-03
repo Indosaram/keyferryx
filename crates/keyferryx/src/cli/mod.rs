@@ -131,7 +131,7 @@ pub async fn execute(
     );
     let json = cli.json;
     match cli.command {
-        Command::Daemon(options) => daemon.run(options.home),
+        Command::Daemon(options) => daemon.run(options.home).await,
         Command::PresenceHelper(options) => match presence_helper(&options) {
             ExitCode::SUCCESS => Ok(()),
             _ => Err(Error::Unavailable("presence helper failed".into())),

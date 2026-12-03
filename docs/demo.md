@@ -187,7 +187,7 @@ Sleep 1s
 
 The tape also refuses to record a misleading run. Before it creates anything it checks that the broker answers `list` and that at least one item exists, and it exits with a named message instead of continuing, because an unreachable daemon otherwise turns `ITEM` into an empty string and every later command fails with an error unrelated to the refusal being demonstrated. Its item lookup accepts both shapes `list --json` can return, the bare array and the `{"items": [...]}` fallback wrapper.
 
-The tape has not been rendered. `vhs` and `ttyd` are not installed on any host used for this work, `demo/demo.gif` does not exist, and no frame of it has been inspected. `launch/CHECKLIST.md` gate 9 records that as unverified rather than passed.
+The tape renders: `launch/CHECKLIST.md` gate 9 records the 2026-12-03 render, where the refusal is on screen from 4.68 s of an 8.48 s GIF. VHS strings do not support `\"` escapes, so every `Type` line that needs both quote kinds uses a backtick string, and each step waits on the previous step's output with `Wait+Screen` so a keystroke never echoes ahead of it.
 
 Never put a session capability, lease token, or real key in the tape file. The presence prompt should be shown as a decision that the owner refuses; do not record a real biometric unlock.
 

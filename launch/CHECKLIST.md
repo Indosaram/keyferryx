@@ -206,108 +206,18 @@ Three separate things have to hold, and a single script checks all three because
 last one is how the table rows drifted:
 
 1. every cited ID exists in `docs/sources.md`;
-2. every **row** of a comparison table carries at least one citation, so a whole row of prose cannot
-   slip through unsourced;
+2. every **cell** of a comparison table carries at least one citation, so neither a whole row nor a
+   single prose cell can slip through unsourced;
 3. a **range** such as `[B5 to B8]` or `[1P1]`-`[1P6]` is expanded to every ID it implies, and each
    implied ID must exist.
 
 ```sh
-python3 - <<'PY'
-import re, sys, pathlib
-
-sources = pathlib.Path('docs/sources.md').read_text()
-defined = set(re.findall(r'^- \*\*([0-9A-Z]+)\*\*', sources, re.M))
-ID = r'[0-9A-Z]+'
-FENCE = re.compile(r'^```.*?^```', re.M | re.S)
-
-def strip_fences(text):
-    return FENCE.sub('', text)
-
-def expand(text):
-    ids, bad = set(), []
-    for group in re.findall(r'\[([^\]]*' + ID + r'[^\]]*)\]', text):
-        for chunk in group.split(','):
-            chunk = chunk.strip()
-            span = re.fullmatch(r'(' + ID + r')\s+to\s+(' + ID + r')', chunk)
-            if span:
-                lo, hi = span.group(1), span.group(2)
-                a, b = re.fullmatch(r'([0-9A-Z]*?)(\d+)', lo), re.fullmatch(r'([0-9A-Z]*?)(\d+)', hi)
-                if a and b and a.group(1) == b.group(1):
-                    for n in range(int(a.group(2)), int(b.group(2)) + 1):
-                        ids.add(f'{a.group(1)}{n}')
-                else:
-                    bad.append(chunk)
-            elif re.fullmatch(ID, chunk) and chunk != 'ID':   # 'ID' is the doc placeholder
-                ids.add(chunk)
-    for lo, hi in re.findall(r'\[' + '(' + ID + r')' + r'\]\s*-\s*\[' + '(' + ID + r')' + r'\]', text):
-        a, b = re.fullmatch(r'([0-9A-Z]*?)(\d+)', lo), re.fullmatch(r'([0-9A-Z]*?)(\d+)', hi)
-        if a and b and a.group(1) == b.group(1):
-            for n in range(int(a.group(2)), int(b.group(2)) + 1):
-                ids.add(f'{a.group(1)}{n}')
-        else:
-            bad.append(f'{lo}-{hi}')
-    for orphan in re.findall(r'\[([^,\]]*\bto\s+' + ID + r')\]', text):
-        if not re.fullmatch(r'(' + ID + r')\s+to\s+(' + ID + r')', orphan.strip()):
-            bad.append(orphan)
-    return ids, bad
-
-# A claims table is one whose header names what it is sourcing. Ordinary
-# reference tables (CLI flags, modules, exit codes) are not in scope.
-CLAIMS_HEADER = re.compile(r'caveats|primary source|differs from|where the agent sees', re.I)
-
-files = [p for p in pathlib.Path('.').glob('**/*.md') if 'target' not in p.parts]
-used, missing, unbad, unsourced = set(), [], [], []
-
-for path in sorted(files):
-    body = strip_fences(path.read_text())
-    ids, bad = expand(body)
-    used |= ids
-    missing += [f'{path}: {m}' for m in sorted(ids - defined)]
-    unbad += [f'{path}: unparseable range [{b}]' for b in bad]
-
-    lines = body.splitlines()
-    n = 0
-    while n < len(lines):
-        if not lines[n].startswith('|'):
-            n += 1
-            continue
-        # Walk to the start of this table block so the header is the real header,
-        # not the previous data row.
-        start = n
-        while start > 0 and lines[start - 1].startswith('|'):
-            start -= 1
-        header, block_end = lines[start], n
-        while block_end + 1 < len(lines) and lines[block_end + 1].startswith('|'):
-            block_end += 1
-        if CLAIMS_HEADER.search(header):
-            for row in range(start + 1, block_end + 1):
-                line = lines[row]
-                if set(line) <= set('|-: '):
-                    continue
-                cells = [c.strip() for c in line.strip().strip('|').split('|')]
-                if not cells or not cells[0]:
-                    continue
-                if 'keyferryx' in cells[0].lower():
-                    continue
-                if 'not compared' in line.lower():
-                    continue
-                row_ids, _ = expand(line)
-                if not row_ids:
-                    unsourced.append(f'{path}:{row + 1}: {cells[0][:60]}')
-        n = block_end + 1
-
-print('defined', len(defined), 'used', len(used))
-for label, items in (('missing', missing), ('ranges', unbad), ('unsourced rows', unsourced)):
-    print(f'{label}: {len(items)}')
-    for item in items:
-        print('  ', item)
-sys.exit(1 if (missing or unbad or unsourced) else 0)
-PY
+python3 scripts/check-sources.py
 ```
 
-Pass: exit 0, `missing: 0`, `ranges: 0`, `unsourced rows: 0`. A row of table prose with no
-citation fails, which is the case the older script could not see: it only collected bracketed IDs,
-so an entirely uncited row contributed nothing and passed silently.
+Pass: exit 0, `missing: 0`, `ranges: 0`, `unsourced cells: 0`, and a non-zero `cells checked`.
+The check is per cell, not per row: a row whose last cell cites a range used to pass while its other
+prose cells cited nothing, which is how the row-level version of this check let 14 cells through.
 
 The access status in `docs/sources.md` must also be current, and it must state each date separately
 rather than collapsing them into one:
@@ -333,14 +243,18 @@ ls -l demo/demo.gif
 
 Pass: VHS writes `demo/demo.gif` and the second-half frames show `reject exit: 3`, `request exit: 3`, and a verified audit chain. The tape needs a live daemon and an approved capability from `docs/demo.md`; it must never include a synthetic presence approval.
 
-If `vhs` is absent this item is unverified, not passed. It is currently unverified, and the reason
-is now measured rather than assumed: `vhs` and `ttyd` were checked for on a build host on
-2026-11-30 and both are missing (`ffmpeg` is present). `demo/demo.gif` does not exist in the
-repository and nothing has been rendered. The tape itself has never been executed, so any claim
-about its timing or its frames is unproven.
+If `vhs` is absent this item is unverified, not passed.
 
-The tape also needs a daemon and an approved capability, so this gate is blocked on more than
-installing VHS.
+Measured on 2026-12-03 on the Linux build host `omarchy2` (vhs 0.12.1, ttyd 1.7.7, ffmpeg 9.0.2)
+against a private daemon home: `vhs demo/demo.tape` exits 0 and writes an 8.48 s, 25 fps
+`demo/demo.gif`. Per-frame OCR puts the first `keyferryx: denied: approval rejected` and
+`reject exit: 3` at 4.68 s and `request exit: 3` at 5.24 s, and every later frame keeps them. The
+final frame shows `audit verify` with `entries` and `files`. The tape itself contains no presence
+approval. The item and the agent capability were created before recording by a separate setup
+daemon whose `pkaction` and `pkcheck` were stubs on `PATH`, because that host has no
+`org.keyferryx.approve` polkit action and no interactive session to authenticate in. The recording
+daemon ran with the stock `pkaction` and no such action installed, so no approval could have passed
+while it recorded. A launch render should repeat the setup with real presence.
 
 ## 10. Distribution plan parses with exactly five targets
 
@@ -424,7 +338,7 @@ repository does it.
 Gates 4, 5, 9 (render), 10 (real `dist`), and 11 cannot pass without a build host, an installed
 `vhs`, an installed `dist`, and a running daemon. They are not satisfied by a document edit.
 
-State at 2026-12-01:
+State at 2026-12-01, with gates 8, 9, and 10 re-measured on 2026-12-03:
 
 | Gate | State |
 | --- | --- |
@@ -436,12 +350,12 @@ State at 2026-12-01:
 | 5 | Unverified: no remote test run. |
 | 6 | Passes for a source-only tree; nothing built, so the binary half is vacuous. |
 | 7 | Passes: no unsupported capability wording in `launch/`. |
-| 8 | Passes: citation gate exit 0, `missing: 0`, `ranges: 0`, `unsourced rows: 0`. |
-| 9 | Unverified: `vhs` and `ttyd` are absent on the build host; no GIF exists. |
-| 10 | Passes for the plan file; no real `dist` run. |
+| 8 | Passes: `scripts/check-sources.py` exit 0, `missing: 0`, `ranges: 0`, `unsourced cells: 0`, re-run 2026-12-03. |
+| 9 | Passes: rendered on a Linux build host on 2026-12-03; refusal on screen from 4.68 s. |
+| 10 | Passes: `dist plan` (cargo-dist 0.34.0) on a Linux build host on 2026-12-03 lists the five targets. |
 | 11 | Unverified: no daemon, no 14-day home. |
 | 12 | Unverified: a human has not re-read the threat model against the current tree. The residuals were checked against source while editing this file, but that is not the gate. |
 | 13 | Passes: `302` to sign-in, re-checked 2026-12-01. |
 
-Do not read this table as a release approval. Gates 1, 4, 5, 9, 10 (real run), 11, and 12 are the
+Do not read this table as a release approval. Gates 1, 4, 5, 11, and 12 are the
 blocking ones. Most need a host, a tool, a daemon, or a human that this document cannot supply.

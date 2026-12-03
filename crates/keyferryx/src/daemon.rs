@@ -1,7 +1,6 @@
 //! Long-running broker daemon shared by the CLI and library hosts.
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,28 +70,5 @@ fn choose_presence() -> Arc<dyn Presence> {
         }
     } else {
         Arc::new(OsPresence)
-    }
-}
-
-/// Runs the daemon from the CLI and maps failures to exit status.
-///
-/// # Errors
-/// Returns `ExitCode::FAILURE` on startup/runtime errors.
-pub fn main(home: PathBuf) -> ExitCode {
-    match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => match runtime.block_on(run(home)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("keyferryx daemon failed: {error}");
-                ExitCode::FAILURE
-            }
-        },
-        Err(error) => {
-            eprintln!("keyferryx runtime failed: {error}");
-            ExitCode::FAILURE
-        }
     }
 }

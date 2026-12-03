@@ -162,10 +162,10 @@ Both share the same core rules: presence-gated owner actions, policy evaluation 
 | Shape | Who holds the secret at use time | How a use is approved | Where it differs from keyferryx |
 | --- | --- | --- | --- |
 | **keyferryx** (this repo) | Only the local broker; delivered to one pinned child env or one allowlisted HTTP header | Signed policy, then broker-side OS presence before a lease is issued | Single-owner, local only. No team RBAC, no sandbox, no browser extension here. |
-| **1Password CLI / Environments MCP** | 1Password app; MCP sees names only, shell plugins inject env vars | Desktop-app authorization prompts; plugin approval dialog with a session that expires | Account product with service accounts and a public-preview credential broker. Requires an account. `[1P1]`-`[1P6]` |
-| **Bitwarden MCP Server** | The MCP client can read vault items and expose them in responses | Native OS unlock keeps the master password out of the model context | Stdio MCP for vault and org administration; local use only. `[B1]`-`[B8]` |
-| **OneCLI** | A gateway injects at request time; the agent gets grants | Chat-based human approval in Enterprise and paid Cloud; absent in Community | Sandboxed agent harness; external-vault integrations are beta. `[O1]`-`[O9]` |
-| **Infisical Agent Vault** | A proxy attaches credentials; the agent holds only a session token | Orchestrator creates time-bound, bundle-scoped sessions | Proxy-shaped, self-hostable; standalone variant uses a MITM proxy. `[I1]`-`[I8]` |
+| **1Password CLI / Environments MCP** | 1Password app; MCP sees names only, shell plugins inject env vars `[1P3, 1P4]` | Desktop-app authorization prompts; plugin approval dialog with a session that expires `[1P3, 1P5]` | Account product with service accounts and a public-preview credential broker. Requires an account. `[1P1]`-`[1P6]` |
+| **Bitwarden MCP Server** | The MCP client can read vault items and expose them in responses `[B2]` | Native OS unlock keeps the master password out of the model context `[B4]` | Stdio MCP for vault and org administration; local use only. `[B1]`-`[B8]` |
+| **OneCLI** | A gateway injects at request time; the agent gets grants `[O2, O6]` | Chat-based human approval in Enterprise and paid Cloud; absent in Community `[O9]` | Sandboxed agent harness; external-vault integrations are beta. `[O1]`-`[O9]` |
+| **Infisical Agent Vault** | A proxy attaches credentials; the agent holds only a session token `[I1, I2]` | Orchestrator creates time-bound, bundle-scoped sessions `[I2, I3]` | Proxy-shaped, self-hostable; standalone variant uses a MITM proxy. `[I1]`-`[I8]` |
 
 Every external cell above is a one-line summary of primary sources. The full matrix, the caveats
 per tool, and the places competitors are stronger are in [docs/comparison.md](docs/comparison.md).

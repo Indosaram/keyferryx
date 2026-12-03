@@ -1,18 +1,26 @@
 //! Local runtime commands: the daemon and the bounded presence helper.
 
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::ExitCode;
 
 use super::{Error, HelperArgs};
 
 /// Seam used to keep the daemon runtime testable from library callers.
+///
+/// The daemon runs on the caller's Tokio runtime. CLI dispatch already executes
+/// inside one, and a nested `block_on` would panic before the broker starts.
 pub trait DaemonRuntime: Send + Sync {
     /// Runs the broker until a shutdown signal arrives.
     ///
     /// # Errors
     /// Returns startup or shutdown failures.
-    fn run(&self, home: Option<PathBuf>) -> Result<(), Error>;
+    fn run(
+        &self,
+        home: Option<PathBuf>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
 }
 
 /// Uses the real daemon implementation from this crate.
@@ -20,14 +28,18 @@ pub trait DaemonRuntime: Send + Sync {
 pub struct NativeDaemon;
 
 impl DaemonRuntime for NativeDaemon {
-    fn run(&self, home: Option<PathBuf>) -> Result<(), Error> {
-        let home = home
-            .or_else(|| super::home().ok())
-            .ok_or_else(|| Error::Usage("provide --home or KEYFERRYX_HOME for daemon".into()))?;
-        match crate::daemon::main(home) {
-            ExitCode::SUCCESS => Ok(()),
-            _ => Err(Error::Broker("daemon exited unsuccessfully".into())),
-        }
+    fn run(
+        &self,
+        home: Option<PathBuf>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
+        Box::pin(async move {
+            let home = home.or_else(|| super::home().ok()).ok_or_else(|| {
+                Error::Usage("provide --home or KEYFERRYX_HOME for daemon".into())
+            })?;
+            crate::daemon::run(home)
+                .await
+                .map_err(|error| Error::Broker(format!("daemon failed: {error}")))
+        })
     }
 }
 

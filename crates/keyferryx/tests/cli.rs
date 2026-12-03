@@ -159,6 +159,64 @@ fn d2_validation_codes_exit_two() {
     }
 }
 
+/// `keyferryx daemon` runs inside the CLI's Tokio runtime. A second runtime
+/// built there panics before the broker starts, so the real binary must reach
+/// `broker ready` and exit 0 on SIGTERM. Linux only: it is the one platform
+/// where the file identity fallback keeps this test off the OS keystore.
+#[cfg(target_os = "linux")]
+#[test]
+fn daemon_binary_starts_and_stops_on_sigterm() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+
+    // Given
+    let temp = TempDir::new().expect("private empty home");
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("keyferryx"))
+        .args(["daemon", "--home"])
+        .arg(temp.path())
+        .env("HOME", temp.path())
+        .env("KEYFERRYX_ALLOW_FILE_IDENTITY", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn daemon");
+    let stderr = child.stderr.take().expect("daemon stderr");
+    let (lines_tx, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if lines_tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    // When
+    let mut seen = Vec::new();
+    let ready = loop {
+        match lines.recv_timeout(STEP) {
+            Ok(line) if line.contains("keyferryx broker ready") => break true,
+            Ok(line) => seen.push(line),
+            Err(_) => break false,
+        }
+    };
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM");
+    let (status_tx, status) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = status_tx.send(child.wait());
+    });
+    let exit = status
+        .recv_timeout(STEP)
+        .expect("daemon exits after SIGTERM")
+        .expect("daemon wait");
+    // Then
+    assert!(ready, "daemon never reported ready; stderr: {seen:?}");
+    assert!(killed.success());
+    assert!(exit.success(), "daemon exit {exit:?}; stderr: {seen:?}");
+}
+
 #[test]
 fn tcp_transport_sends_hello_before_every_non_hello_request() {
     let source = include_str!("../src/cli/transport.rs");

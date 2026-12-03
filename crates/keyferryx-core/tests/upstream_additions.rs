@@ -496,14 +496,15 @@ async fn owner_redemption_refuses_a_wrong_origin_item_or_purpose() {
     assert_eq!(wrong_origin["error"]["code"], "DENIED", "{wrong_origin}");
     let wrong_item = redeem(lease_id, other.to_string(), ORIGIN).await;
     assert_eq!(wrong_item["error"]["code"], "DENIED", "{wrong_item}");
-    let exec_reply = call(
+    let exec_reply = owner_call(
         &harness.broker,
-        "agent",
-        "request_lease",
+        "lease.issue",
         json!({
             "item": item.to_string(),
+            "principal": "agent",
             "purpose": {"kind": "http", "host_allow": ["api.example"], "header_name": "Authorization"},
-            "reason": "api",
+            "ttl_seconds": 60,
+            "max_uses": 1,
         }),
     )
     .await;

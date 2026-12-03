@@ -62,13 +62,14 @@ async fn owner_issued_lease_carries_a_pinned_exec_that_agents_cannot_request() {
         })
         .expect("add item");
     let program = std::fs::canonicalize("/bin/echo").expect("canonical echo");
-    let purpose = keyferryx_core::lease::LeasePurpose::exec(keyferryx_core::lease::ExecLeaseInput {
-        program_path: program,
-        argv_template: Vec::new(),
-        env_name: "KEYFERRYX_SECRET".to_owned(),
-        interpreter_approved: false,
-    })
-    .expect("validated exec purpose");
+    let purpose =
+        keyferryx_core::lease::LeasePurpose::exec(keyferryx_core::lease::ExecLeaseInput {
+            program_path: program,
+            argv_template: Vec::new(),
+            env_name: "KEYFERRYX_SECRET".to_owned(),
+            interpreter_approved: false,
+        })
+        .expect("validated exec purpose");
     // When: the owner issues it through the presence-gated owner API.
     let grant = harness
         .broker
@@ -76,10 +77,7 @@ async fn owner_issued_lease_carries_a_pinned_exec_that_agents_cannot_request() {
         .expect("owner issues the lease");
     // Then: the token verifies with that purpose bound and the item readable.
     let store = harness.broker.store_for_test().expect("store");
-    let leases = harness
-        .broker
-        .lease_state_for_test(&store)
-        .expect("lease state");
+    let leases = harness.broker.lease_state_for_test(&store).expect("lease state");
     let verified = keyferryx_core::lease::decode_verified(&grant.token, &leases)
         .expect("issued token verifies and is registered");
     assert!(matches!(
@@ -189,11 +187,7 @@ max_uses = 2
             ..
         }
     ));
-    accepting_harness
-        .broker
-        .shutdown()
-        .await
-        .expect("shutdown");
+    accepting_harness.broker.shutdown().await.expect("shutdown");
 }
 
 fn accepting() -> Arc<ScriptedPresence> {

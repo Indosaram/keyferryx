@@ -315,14 +315,10 @@ fn apply_sync_blob_rolls_back_the_row_when_writer_attribution_fails() {
     assert!(store.list().unwrap().is_empty());
 }
 
-static SYNC_APPLY_BUSY_SIGNAL: std::sync::OnceLock<
-    std::sync::Mutex<
-        Option<(
-            std::sync::mpsc::Sender<()>,
-            std::sync::mpsc::Receiver<()>,
-        )>,
-    >,
-> = std::sync::OnceLock::new();
+type SyncApplyBusySignal = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
+static SYNC_APPLY_BUSY_SIGNAL: std::sync::OnceLock<std::sync::Mutex<Option<SyncApplyBusySignal>>> =
+    std::sync::OnceLock::new();
 
 fn sync_apply_busy_handler(count: i32) -> bool {
     if count != 0 {
@@ -361,9 +357,7 @@ fn apply_sync_blob_blocks_behind_another_writer_until_commit() {
     enroll(&mut store, &writer, false);
 
     let mut holder = Connection::open(home.path().join("vault.db")).unwrap();
-    holder
-        .busy_timeout(Duration::from_millis(2_000))
-        .unwrap();
+    holder.busy_timeout(Duration::from_millis(2_000)).unwrap();
     let holder_tx = holder
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .expect("holder acquires the write lock");
@@ -379,8 +373,7 @@ fn apply_sync_blob_blocks_behind_another_writer_until_commit() {
     *SYNC_APPLY_BUSY_SIGNAL
         .get_or_init(|| std::sync::Mutex::new(None))
         .lock()
-        .expect("busy signal lock")
-        = Some((busy_tx, release_rx));
+        .expect("busy signal lock") = Some((busy_tx, release_rx));
 
     let home_path = home.path().to_path_buf();
     let keystore_for_thread = std::sync::Arc::clone(&keystore);

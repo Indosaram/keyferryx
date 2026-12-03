@@ -19,8 +19,8 @@ use crate::lease::{
     is_interpreter, revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal,
     Purpose,
 };
-use crate::presence::{PresenceError, PresenceMethod};
 use crate::policy::PolicyDecision;
+use crate::presence::{PresenceError, PresenceMethod};
 use crate::store::{Item, ItemId, ItemKind, SecretString};
 
 use super::agent::resolve_approval;
@@ -640,7 +640,13 @@ impl Broker {
                 } else {
                     Event::LeaseDenied
                 };
-                self.record_denied(event, "owner", None, None, super::broker::presence_denial_reason(&error))?;
+                self.record_denied(
+                    event,
+                    "owner",
+                    None,
+                    None,
+                    super::broker::presence_denial_reason(&error),
+                )?;
                 Err(BrokerError::Presence(error))
             }
         }
@@ -736,7 +742,11 @@ pub async fn dispatch_owner(
             })();
             let (lease_id, item_id, origin) = parsed.map_err(|_| {
                 if let Err(error) = broker.record_denied(
-                    Event::LeaseDenied, "owner", None, None, "redeem_invalid_request",
+                    Event::LeaseDenied,
+                    "owner",
+                    None,
+                    None,
+                    "redeem_invalid_request",
                 ) {
                     eprintln!("could not audit browser lease refusal: {error}");
                 }

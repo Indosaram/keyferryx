@@ -79,18 +79,25 @@ struct RedeemingHandler {
 }
 
 impl BrowserFillHandler for RedeemingHandler {
-    fn redeems_browser_fill_lease(&self) -> bool { true }
+    fn redeems_browser_fill_lease(&self) -> bool {
+        true
+    }
 
     fn resolve_tab_origin<'a>(&'a self, _tab: &'a str) -> BrowserFillFuture<'a, String> {
         Box::pin(async { Ok(ORIGIN.to_owned()) })
     }
 
-    fn execute_fill<'a>(&'a self, request: BrowserFillRequest) -> BrowserFillFuture<'a, BrowserFillOutcome> {
+    fn execute_fill<'a>(
+        &'a self,
+        request: BrowserFillRequest,
+    ) -> BrowserFillFuture<'a, BrowserFillOutcome> {
         Box::pin(async move {
             assert!(request.secret.is_empty(), "proxy receives no decrypted copy");
             let broker = self.broker.lock().expect("broker").clone().expect("installed");
             let secret = broker.owner_redeem_browser_fill(
-                request.lease_id, &request.item_id, &request.origin,
+                request.lease_id,
+                &request.item_id,
+                &request.origin,
             )?;
             assert_eq!(secret.as_str(), SECRET);
             Ok(BrowserFillOutcome { filled: true })
@@ -508,8 +515,8 @@ async fn owner_redemption_refuses_a_wrong_origin_item_or_purpose() {
         }),
     )
     .await;
-    let http_lease = Uuid::parse_str(exec_reply["result"]["lease_id"].as_str().expect("lease"))
-        .expect("uuid");
+    let http_lease =
+        Uuid::parse_str(exec_reply["result"]["lease_id"].as_str().expect("lease")).expect("uuid");
     let wrong_purpose = redeem(http_lease, item.to_string(), ORIGIN).await;
     assert_eq!(wrong_purpose["error"]["code"], "DENIED", "{wrong_purpose}");
     harness.broker.shutdown().await.expect("shutdown");
@@ -524,7 +531,10 @@ async fn owner_redemption_consumes_a_use_and_refuses_once_exhausted() {
     let mut store = harness.broker.store_for_test().expect("store");
     let key = format!("lease_meta:{lease_id}");
     let mut meta: Value = serde_json::from_slice(
-        &store.get_meta(&key).expect("lease meta").expect("lease meta row"),
+        &store
+            .get_meta(&key)
+            .expect("lease meta")
+            .expect("lease meta row"),
     )
     .expect("lease meta json");
     meta["max_uses"] = json!(1);
@@ -541,7 +551,10 @@ async fn owner_redemption_consumes_a_use_and_refuses_once_exhausted() {
     .await;
     assert!(first["error"].is_null(), "{first}");
     let store = harness.broker.store_for_test().expect("store");
-    let leases = harness.broker.lease_state_for_test(&store).expect("lease state");
+    let leases = harness
+        .broker
+        .lease_state_for_test(&store)
+        .expect("lease state");
     assert_eq!(leases.uses(&lease_id), 1, "the redemption consumes one use");
     drop(leases);
     drop(store);
@@ -565,7 +578,10 @@ async fn owner_redemption_refuses_a_revoked_lease() {
     let (lease_id, _token) = browser_lease(&harness.broker, &item, ORIGIN).await;
     // Given the owner revokes the lease before the GUI redeems it.
     let mut store = harness.broker.store_for_test().expect("store");
-    let mut leases = harness.broker.lease_state_for_test(&store).expect("lease state");
+    let mut leases = harness
+        .broker
+        .lease_state_for_test(&store)
+        .expect("lease state");
     keyferryx_core::lease::revoke_lease(&mut leases, lease_id).expect("revoke");
     let epoch = leases.state_epoch();
     keyferryx_core::lease::sync_epoch_anchor(&mut store, epoch).expect("anchor");
@@ -592,7 +608,10 @@ async fn owner_redemption_refuses_an_expired_lease() {
     let mut store = harness.broker.store_for_test().expect("store");
     let key = format!("lease_meta:{lease_id}");
     let mut meta: Value = serde_json::from_slice(
-        &store.get_meta(&key).expect("lease meta").expect("lease meta row"),
+        &store
+            .get_meta(&key)
+            .expect("lease meta")
+            .expect("lease meta row"),
     )
     .expect("lease meta json");
     meta["expires_at"] = json!(1);
@@ -645,14 +664,26 @@ async fn owner_redemption_refuses_legacy_missing_and_malformed_metadata() {
         if field == "purpose" || field == "both" {
             meta.as_object_mut().expect("object").remove("purpose");
         }
-        let bytes = if field == "malformed" { b"not-json".to_vec() }
-            else { serde_json::to_vec(&meta).expect("encode") };
+        let bytes = if field == "malformed" {
+            b"not-json".to_vec()
+        } else {
+            serde_json::to_vec(&meta).expect("encode")
+        };
         store.set_meta(&key, &bytes).expect("set meta");
         drop(store);
-        let requested = if field == "missing" { Uuid::new_v4() } else { lease_id };
-        let reply = owner_call(&harness.broker, "lease.redeem_browser_fill", json!({
-            "lease_id": requested, "item_id": item.to_string(), "origin": ORIGIN,
-        })).await;
+        let requested = if field == "missing" {
+            Uuid::new_v4()
+        } else {
+            lease_id
+        };
+        let reply = owner_call(
+            &harness.broker,
+            "lease.redeem_browser_fill",
+            json!({
+                "lease_id": requested, "item_id": item.to_string(), "origin": ORIGIN,
+            }),
+        )
+        .await;
         assert_eq!(reply["error"]["code"], "DENIED", "{field}: {reply}");
         assert!(reply["result"].is_null());
         let audit = harness.broker.owner_audit_tail(50).expect("audit");
@@ -671,16 +702,23 @@ async fn owner_redemption_honors_principal_item_and_all_revocation() {
         let mut leases = harness.broker.lease_state_for_test(&store).expect("leases");
         match scope {
             "principal" => leases.revoke_principal("agent").expect("revoke"),
-            "item" => leases.revoke_item(Uuid::parse_str(&item.to_string()).expect("id")).expect("revoke"),
+            "item" => leases
+                .revoke_item(Uuid::parse_str(&item.to_string()).expect("id"))
+                .expect("revoke"),
             _ => leases.revoke_all().expect("revoke"),
         }
         let epoch = leases.state_epoch();
         keyferryx_core::lease::sync_epoch_anchor(&mut store, epoch).expect("anchor");
         drop(leases);
         drop(store);
-        let reply = owner_call(&harness.broker, "lease.redeem_browser_fill", json!({
-            "lease_id": lease_id, "item_id": item.to_string(), "origin": ORIGIN,
-        })).await;
+        let reply = owner_call(
+            &harness.broker,
+            "lease.redeem_browser_fill",
+            json!({
+                "lease_id": lease_id, "item_id": item.to_string(), "origin": ORIGIN,
+            }),
+        )
+        .await;
         assert_eq!(reply["error"]["code"], "DENIED", "{scope}: {reply}");
         let audit = harness.broker.owner_audit_tail(50).expect("audit");
         assert!(audit.iter().any(|line| line.contains("redeem_lease_revoked")));
@@ -692,32 +730,60 @@ async fn owner_redemption_honors_principal_item_and_all_revocation() {
 async fn token_fill_proxy_redeems_a_single_use_lease_exactly_once() {
     let home = Harness::home();
     let handler = Arc::new(RedeemingHandler::default());
-    let config = BrokerConfig::new(home.clone(), DeviceId::new(), Arc::new(MemoryStore::default()))
-        .with_browser_fill_handler(handler.clone());
+    let config = BrokerConfig::new(
+        home.clone(),
+        DeviceId::new(),
+        Arc::new(MemoryStore::default()),
+    )
+    .with_browser_fill_handler(handler.clone());
     let broker = Broker::start(config, accepting()).expect("broker");
     *handler.broker.lock().expect("broker") = Some(Arc::clone(&broker));
-    let item = broker.owner_item_add(&ItemInput {
-        id: None, kind: ItemKind::Login, title: "mail".into(), username: Some("alice".into()),
-        secret: SECRET.into(), origin: Some(ORIGIN.into()), tags: Vec::new(),
-    }).expect("item");
-    let grant = owner_call(&broker, "lease.issue", json!({
-        "item": item.to_string(), "principal": "agent",
-        "purpose": {"kind": "browser_fill", "origin": ORIGIN},
-        "ttl_seconds": 60, "max_uses": 1,
-    })).await;
-    let lease_id = Uuid::parse_str(grant["result"]["lease_id"].as_str().expect("lease")).expect("id");
-    let reply = call(&broker, "agent", "browser_fill", json!({
-        "item": item.to_string(), "tab": "known-tab", "lease_token": grant["result"]["token"],
-    })).await;
+    let item = broker
+        .owner_item_add(&ItemInput {
+            id: None,
+            kind: ItemKind::Login,
+            title: "mail".into(),
+            username: Some("alice".into()),
+            secret: SECRET.into(),
+            origin: Some(ORIGIN.into()),
+            tags: Vec::new(),
+        })
+        .expect("item");
+    let grant = owner_call(
+        &broker,
+        "lease.issue",
+        json!({
+            "item": item.to_string(), "principal": "agent",
+            "purpose": {"kind": "browser_fill", "origin": ORIGIN},
+            "ttl_seconds": 60, "max_uses": 1,
+        }),
+    )
+    .await;
+    let lease_id =
+        Uuid::parse_str(grant["result"]["lease_id"].as_str().expect("lease")).expect("id");
+    let reply = call(
+        &broker,
+        "agent",
+        "browser_fill",
+        json!({
+            "item": item.to_string(), "tab": "known-tab", "lease_token": grant["result"]["token"],
+        }),
+    )
+    .await;
     assert_eq!(reply["result"]["filled"], true, "{reply}");
     let store = broker.store_for_test().expect("store");
     let leases = broker.lease_state_for_test(&store).expect("leases");
     assert_eq!(leases.uses(&lease_id), 1);
     drop(leases);
     drop(store);
-    let refused = owner_call(&broker, "lease.redeem_browser_fill", json!({
-        "lease_id": lease_id, "item_id": item.to_string(), "origin": ORIGIN,
-    })).await;
+    let refused = owner_call(
+        &broker,
+        "lease.redeem_browser_fill",
+        json!({
+            "lease_id": lease_id, "item_id": item.to_string(), "origin": ORIGIN,
+        }),
+    )
+    .await;
     assert_eq!(refused["error"]["code"], "DENIED");
     handler.broker.lock().expect("broker").take();
     broker.shutdown().await.expect("shutdown");

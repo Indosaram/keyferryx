@@ -162,7 +162,12 @@ impl Store<'_> {
                  VALUES (?1, ?2, ?3, 0, ?4) \
                  ON CONFLICT(id) DO UPDATE SET version = excluded.version, \
                  updated_at = excluded.updated_at, deleted = 0, blob = excluded.blob",
-                params![id.to_string(), record.version, record.updated_at, record.blob],
+                params![
+                    id.to_string(),
+                    record.version,
+                    record.updated_at,
+                    record.blob,
+                ],
             )?;
         }
         write_meta(
@@ -195,10 +200,10 @@ fn authorize_writer(connection: &Connection, record: &SyncRecord) -> Result<(), 
     let device = read_device(connection, device_id)?
         .filter(|row| row.revoked_at.is_none())
         .ok_or(StoreError::SyncUnauthenticated)?;
-    let key = VerifyingKey::from_bytes(&device.ed25519_pub)
-        .map_err(|_| StoreError::SyncUnauthenticated)?;
-    let signature = Signature::from_slice(&record.signature)
-        .map_err(|_| StoreError::SyncUnauthenticated)?;
+    let key =
+        VerifyingKey::from_bytes(&device.ed25519_pub).map_err(|_| StoreError::SyncUnauthenticated)?;
+    let signature =
+        Signature::from_slice(&record.signature).map_err(|_| StoreError::SyncUnauthenticated)?;
     key.verify_strict(&record.preimage(), &signature)
         .map_err(|_| StoreError::SyncUnauthenticated)
 }

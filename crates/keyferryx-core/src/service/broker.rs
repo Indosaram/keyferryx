@@ -829,7 +829,10 @@ impl Broker {
         let mut reason = "redeem_unavailable";
         let result = (|| {
             // Concurrent owner requests must not load the same pre-consumption state.
-            let _guard = self.browser_redemption.lock().map_err(|_| BrokerError::Denied)?;
+            let _guard = self
+                .browser_redemption
+                .lock()
+                .map_err(|_| BrokerError::Denied)?;
             let item_text = String::from(item_id.clone());
             let meta = self.lease_meta(lease_id)?.ok_or(BrokerError::Denied)?;
             principal.clone_from(&meta.principal);
@@ -883,7 +886,11 @@ impl Broker {
         })();
         result.map_err(|_: BrokerError| {
             if let Err(error) = self.record_denied(
-                Event::LeaseDenied, &principal, Some(item_id.clone()), Some(lease_id), reason,
+                Event::LeaseDenied,
+                &principal,
+                Some(item_id.clone()),
+                Some(lease_id),
+                reason,
             ) {
                 eprintln!("could not audit browser lease refusal: {error}");
             }

@@ -402,15 +402,17 @@ async fn browser_fill(
                 )?;
                 return Err(BrokerError::Denied);
             }
-            verify_lease(
-                token,
-                now_secs(),
-                broker.config.machine_id_ref(),
-                &identity,
-                &mut leases,
-            )?;
-            let epoch = leases.state_epoch();
-            crate::lease::sync_epoch_anchor(&mut store, epoch)?;
+            if !handler.redeems_browser_fill_lease() {
+                verify_lease(
+                    token,
+                    now_secs(),
+                    broker.config.machine_id_ref(),
+                    &identity,
+                    &mut leases,
+                )?;
+                let epoch = leases.state_epoch();
+                crate::lease::sync_epoch_anchor(&mut store, epoch)?;
+            }
             LeaseGrant {
                 lease_id: pending.lease_id,
                 token: token.to_owned(),
@@ -480,7 +482,13 @@ async fn browser_fill(
             }
         }
     };
-    let secret = secret_from(stored.item.secret);
+    // A remote host redeems at the owner boundary, exactly once; never hand it a
+    // second decrypted copy or consume a token here before it can redeem.
+    let secret = if handler.redeems_browser_fill_lease() {
+        zeroize::Zeroizing::new(String::new())
+    } else {
+        secret_from(stored.item.secret)
+    };
     let title = stored.item.title.clone();
     let username = stored
         .item
@@ -516,14 +524,16 @@ async fn browser_fill(
             ));
         }
     };
-    broker.record(
-        Event::LeaseUsed,
-        &identity,
-        Some(item_id.clone()),
-        Some(grant.lease_id),
-        Some("browser".to_owned()),
-        None,
-    )?;
+    if !handler.redeems_browser_fill_lease() {
+        broker.record(
+            Event::LeaseUsed,
+            &identity,
+            Some(item_id.clone()),
+            Some(grant.lease_id),
+            Some("browser".to_owned()),
+            None,
+        )?;
+    }
     Ok(json!({
         "ok": true,
         "filled": filled,

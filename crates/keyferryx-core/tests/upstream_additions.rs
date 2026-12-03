@@ -73,6 +73,31 @@ impl BrowserFillHandler for RecordingHandler {
     }
 }
 
+#[derive(Default)]
+struct RedeemingHandler {
+    broker: Mutex<Option<Arc<Broker>>>,
+}
+
+impl BrowserFillHandler for RedeemingHandler {
+    fn redeems_browser_fill_lease(&self) -> bool { true }
+
+    fn resolve_tab_origin<'a>(&'a self, _tab: &'a str) -> BrowserFillFuture<'a, String> {
+        Box::pin(async { Ok(ORIGIN.to_owned()) })
+    }
+
+    fn execute_fill<'a>(&'a self, request: BrowserFillRequest) -> BrowserFillFuture<'a, BrowserFillOutcome> {
+        Box::pin(async move {
+            assert!(request.secret.is_empty(), "proxy receives no decrypted copy");
+            let broker = self.broker.lock().expect("broker").clone().expect("installed");
+            let secret = broker.owner_redeem_browser_fill(
+                request.lease_id, &request.item_id, &request.origin,
+            )?;
+            assert_eq!(secret.as_str(), SECRET);
+            Ok(BrowserFillOutcome { filled: true })
+        })
+    }
+}
+
 struct Harness {
     home: std::path::PathBuf,
     broker: Arc<Broker>,
@@ -187,6 +212,22 @@ async fn call(broker: &Arc<Broker>, principal: &str, method: &str, params: Value
     .await
     .expect("dispatch within bound");
     serde_json::to_value(reply).expect("reply to json")
+}
+
+/// Runs one owner operation through the same dispatch the daemon's owner socket uses.
+async fn owner_call(broker: &Arc<Broker>, method: &str, params: Value) -> Value {
+    let envelope = keyferryx_core::service::Envelope {
+        id: "owner".to_owned(),
+        method: method.to_owned(),
+        params,
+    };
+    match dispatch_owner(broker, &envelope).await {
+        Ok(result) => json!({ "result": result, "error": Value::Null }),
+        Err(error) => json!({
+            "result": Value::Null,
+            "error": { "code": keyferryx_core::service::error_code(&error) },
+        }),
+    }
 }
 
 /// Approves the first pending request, waking on the approval watch.
@@ -409,6 +450,277 @@ async fn browser_fill_denies_when_presence_is_refused() {
     assert_eq!(reply["error"]["code"], "REJECTED");
     assert_eq!(harness.handler.secrets_seen.load(Ordering::SeqCst), 0);
     harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn owner_redemption_of_a_browser_fill_lease_needs_no_presence() {
+    // Given a browser-fill lease the user approved with presence.
+    let harness = Harness::start(accepting(), None, Duration::from_millis(500));
+    let item = harness.add_item(Some(ORIGIN));
+    let (lease_id, _token) = browser_lease(&harness.broker, &item, ORIGIN).await;
+    // When the owner surface redeems it by id, exactly as the GUI fill path does.
+    let reply = owner_call(
+        &harness.broker,
+        "lease.redeem_browser_fill",
+        json!({ "lease_id": lease_id.to_string(), "item_id": item.to_string(), "origin": ORIGIN }),
+    )
+    .await;
+    // Then the value comes back and the redemption is audited as one use.
+    assert!(reply["error"].is_null(), "{reply}");
+    assert_eq!(reply["result"]["secret"], json!(SECRET));
+    let audit = harness.broker.owner_audit_tail(50).expect("audit tail");
+    assert!(audit.iter().any(|line| line.contains("lease_used")));
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn owner_redemption_refuses_a_wrong_origin_item_or_purpose() {
+    let harness = Harness::start(accepting(), None, Duration::from_millis(500));
+    let item = harness.add_item(Some(ORIGIN));
+    let other = harness.add_item(Some("https://other.example"));
+    let (lease_id, _token) = browser_lease(&harness.broker, &item, ORIGIN).await;
+    let redeem = |lease: Uuid, item: String, origin: &str| {
+        let origin = origin.to_owned();
+        let broker = Arc::clone(&harness.broker);
+        async move {
+            owner_call(
+                &broker,
+                "lease.redeem_browser_fill",
+                json!({ "lease_id": lease.to_string(), "item_id": item, "origin": origin }),
+            )
+            .await
+        }
+    };
+    // Wrong origin, wrong item, then a non-browser-fill lease.
+    let wrong_origin = redeem(lease_id, item.to_string(), "https://evil.example").await;
+    assert_eq!(wrong_origin["error"]["code"], "DENIED", "{wrong_origin}");
+    let wrong_item = redeem(lease_id, other.to_string(), ORIGIN).await;
+    assert_eq!(wrong_item["error"]["code"], "DENIED", "{wrong_item}");
+    let exec_reply = call(
+        &harness.broker,
+        "agent",
+        "request_lease",
+        json!({
+            "item": item.to_string(),
+            "purpose": {"kind": "http", "host_allow": ["api.example"], "header_name": "Authorization"},
+            "reason": "api",
+        }),
+    )
+    .await;
+    let http_lease = Uuid::parse_str(exec_reply["result"]["lease_id"].as_str().expect("lease"))
+        .expect("uuid");
+    let wrong_purpose = redeem(http_lease, item.to_string(), ORIGIN).await;
+    assert_eq!(wrong_purpose["error"]["code"], "DENIED", "{wrong_purpose}");
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn owner_redemption_consumes_a_use_and_refuses_once_exhausted() {
+    let harness = Harness::start(accepting(), None, Duration::from_millis(500));
+    let item = harness.add_item(Some(ORIGIN));
+    let (lease_id, _token) = browser_lease(&harness.broker, &item, ORIGIN).await;
+    // Given a lease whose one approved use is all it has.
+    let mut store = harness.broker.store_for_test().expect("store");
+    let key = format!("lease_meta:{lease_id}");
+    let mut meta: Value = serde_json::from_slice(
+        &store.get_meta(&key).expect("lease meta").expect("lease meta row"),
+    )
+    .expect("lease meta json");
+    meta["max_uses"] = json!(1);
+    store
+        .set_meta(&key, &serde_json::to_vec(&meta).expect("encode"))
+        .expect("narrow lease");
+    drop(store);
+    // When it is redeemed twice.
+    let first = owner_call(
+        &harness.broker,
+        "lease.redeem_browser_fill",
+        json!({ "lease_id": lease_id.to_string(), "item_id": item.to_string(), "origin": ORIGIN }),
+    )
+    .await;
+    assert!(first["error"].is_null(), "{first}");
+    let store = harness.broker.store_for_test().expect("store");
+    let leases = harness.broker.lease_state_for_test(&store).expect("lease state");
+    assert_eq!(leases.uses(&lease_id), 1, "the redemption consumes one use");
+    drop(leases);
+    drop(store);
+    // Then the second redemption is refused, and the audit says why.
+    let second = owner_call(
+        &harness.broker,
+        "lease.redeem_browser_fill",
+        json!({ "lease_id": lease_id.to_string(), "item_id": item.to_string(), "origin": ORIGIN }),
+    )
+    .await;
+    assert_eq!(second["error"]["code"], "DENIED", "{second}");
+    let audit = harness.broker.owner_audit_tail(50).expect("audit tail");
+    assert!(audit.iter().any(|line| line.contains("redeem_lease_exhausted")));
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn owner_redemption_refuses_a_revoked_lease() {
+    let harness = Harness::start(accepting(), None, Duration::from_millis(500));
+    let item = harness.add_item(Some(ORIGIN));
+    let (lease_id, _token) = browser_lease(&harness.broker, &item, ORIGIN).await;
+    // Given the owner revokes the lease before the GUI redeems it.
+    let mut store = harness.broker.store_for_test().expect("store");
+    let mut leases = harness.broker.lease_state_for_test(&store).expect("lease state");
+    keyferryx_core::lease::revoke_lease(&mut leases, lease_id).expect("revoke");
+    let epoch = leases.state_epoch();
+    keyferryx_core::lease::sync_epoch_anchor(&mut store, epoch).expect("anchor");
+    drop(leases);
+    drop(store);
+    // When it is redeemed, the refusal is the same closed error and carries no secret.
+    let reply = owner_call(
+        &harness.broker,
+        "lease.redeem_browser_fill",
+        json!({ "lease_id": lease_id.to_string(), "item_id": item.to_string(), "origin": ORIGIN }),
+    )
+    .await;
+    assert_eq!(reply["error"]["code"], "DENIED", "{reply}");
+    assert!(reply["result"].is_null());
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn owner_redemption_refuses_an_expired_lease() {
+    let harness = Harness::start(accepting(), None, Duration::from_millis(500));
+    let item = harness.add_item(Some(ORIGIN));
+    let (lease_id, _token) = browser_lease(&harness.broker, &item, ORIGIN).await;
+    // Given the lease's window closed before the redemption.
+    let mut store = harness.broker.store_for_test().expect("store");
+    let key = format!("lease_meta:{lease_id}");
+    let mut meta: Value = serde_json::from_slice(
+        &store.get_meta(&key).expect("lease meta").expect("lease meta row"),
+    )
+    .expect("lease meta json");
+    meta["expires_at"] = json!(1);
+    store
+        .set_meta(&key, &serde_json::to_vec(&meta).expect("encode"))
+        .expect("expire lease");
+    drop(store);
+    // When it is redeemed.
+    let reply = owner_call(
+        &harness.broker,
+        "lease.redeem_browser_fill",
+        json!({ "lease_id": lease_id.to_string(), "item_id": item.to_string(), "origin": ORIGIN }),
+    )
+    .await;
+    assert_eq!(reply["error"]["code"], "DENIED", "{reply}");
+    let audit = harness.broker.owner_audit_tail(50).expect("audit tail");
+    assert!(audit.iter().any(|line| line.contains("redeem_lease_expired")));
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn owner_redemption_is_absent_from_the_agent_surface() {
+    let harness = Harness::start(accepting(), None, Duration::from_millis(500));
+    let item = harness.add_item(Some(ORIGIN));
+    let reply = call(
+        &harness.broker,
+        "agent",
+        "lease.redeem_browser_fill",
+        json!({ "lease_id": Uuid::new_v4().to_string(), "item_id": item.to_string(), "origin": ORIGIN }),
+    )
+    .await;
+    assert_eq!(reply["error"]["code"], "METHOD_NOT_AVAILABLE", "{reply}");
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn owner_redemption_refuses_legacy_missing_and_malformed_metadata() {
+    for field in ["max_uses", "purpose", "both", "missing", "malformed"] {
+        let harness = Harness::start(accepting(), None, Duration::from_secs(10));
+        let item = harness.add_item(Some(ORIGIN));
+        let (lease_id, _) = browser_lease(&harness.broker, &item, ORIGIN).await;
+        let mut store = harness.broker.store_for_test().expect("store");
+        let key = format!("lease_meta:{lease_id}");
+        let mut meta: Value = serde_json::from_slice(
+            &store.get_meta(&key).expect("meta").expect("row"),
+        ).expect("json");
+        if field == "max_uses" || field == "both" {
+            meta.as_object_mut().expect("object").remove("max_uses");
+        }
+        if field == "purpose" || field == "both" {
+            meta.as_object_mut().expect("object").remove("purpose");
+        }
+        let bytes = if field == "malformed" { b"not-json".to_vec() }
+            else { serde_json::to_vec(&meta).expect("encode") };
+        store.set_meta(&key, &bytes).expect("set meta");
+        drop(store);
+        let requested = if field == "missing" { Uuid::new_v4() } else { lease_id };
+        let reply = owner_call(&harness.broker, "lease.redeem_browser_fill", json!({
+            "lease_id": requested, "item_id": item.to_string(), "origin": ORIGIN,
+        })).await;
+        assert_eq!(reply["error"]["code"], "DENIED", "{field}: {reply}");
+        assert!(reply["result"].is_null());
+        let audit = harness.broker.owner_audit_tail(50).expect("audit");
+        assert!(audit.iter().any(|line| line.contains("lease_denied")));
+        harness.broker.shutdown().await.expect("shutdown");
+    }
+}
+
+#[tokio::test]
+async fn owner_redemption_honors_principal_item_and_all_revocation() {
+    for scope in ["principal", "item", "all"] {
+        let harness = Harness::start(accepting(), None, Duration::from_secs(10));
+        let item = harness.add_item(Some(ORIGIN));
+        let (lease_id, _) = browser_lease(&harness.broker, &item, ORIGIN).await;
+        let mut store = harness.broker.store_for_test().expect("store");
+        let mut leases = harness.broker.lease_state_for_test(&store).expect("leases");
+        match scope {
+            "principal" => leases.revoke_principal("agent").expect("revoke"),
+            "item" => leases.revoke_item(Uuid::parse_str(&item.to_string()).expect("id")).expect("revoke"),
+            _ => leases.revoke_all().expect("revoke"),
+        }
+        let epoch = leases.state_epoch();
+        keyferryx_core::lease::sync_epoch_anchor(&mut store, epoch).expect("anchor");
+        drop(leases);
+        drop(store);
+        let reply = owner_call(&harness.broker, "lease.redeem_browser_fill", json!({
+            "lease_id": lease_id, "item_id": item.to_string(), "origin": ORIGIN,
+        })).await;
+        assert_eq!(reply["error"]["code"], "DENIED", "{scope}: {reply}");
+        let audit = harness.broker.owner_audit_tail(50).expect("audit");
+        assert!(audit.iter().any(|line| line.contains("redeem_lease_revoked")));
+        harness.broker.shutdown().await.expect("shutdown");
+    }
+}
+
+#[tokio::test]
+async fn token_fill_proxy_redeems_a_single_use_lease_exactly_once() {
+    let home = Harness::home();
+    let handler = Arc::new(RedeemingHandler::default());
+    let config = BrokerConfig::new(home.clone(), DeviceId::new(), Arc::new(MemoryStore::default()))
+        .with_browser_fill_handler(handler.clone());
+    let broker = Broker::start(config, accepting()).expect("broker");
+    *handler.broker.lock().expect("broker") = Some(Arc::clone(&broker));
+    let item = broker.owner_item_add(&ItemInput {
+        id: None, kind: ItemKind::Login, title: "mail".into(), username: Some("alice".into()),
+        secret: SECRET.into(), origin: Some(ORIGIN.into()), tags: Vec::new(),
+    }).expect("item");
+    let grant = owner_call(&broker, "lease.issue", json!({
+        "item": item.to_string(), "principal": "agent",
+        "purpose": {"kind": "browser_fill", "origin": ORIGIN},
+        "ttl_seconds": 60, "max_uses": 1,
+    })).await;
+    let lease_id = Uuid::parse_str(grant["result"]["lease_id"].as_str().expect("lease")).expect("id");
+    let reply = call(&broker, "agent", "browser_fill", json!({
+        "item": item.to_string(), "tab": "known-tab", "lease_token": grant["result"]["token"],
+    })).await;
+    assert_eq!(reply["result"]["filled"], true, "{reply}");
+    let store = broker.store_for_test().expect("store");
+    let leases = broker.lease_state_for_test(&store).expect("leases");
+    assert_eq!(leases.uses(&lease_id), 1);
+    drop(leases);
+    drop(store);
+    let refused = owner_call(&broker, "lease.redeem_browser_fill", json!({
+        "lease_id": lease_id, "item_id": item.to_string(), "origin": ORIGIN,
+    })).await;
+    assert_eq!(refused["error"]["code"], "DENIED");
+    handler.broker.lock().expect("broker").take();
+    broker.shutdown().await.expect("shutdown");
+    std::fs::remove_dir_all(home).expect("cleanup");
 }
 
 #[tokio::test]

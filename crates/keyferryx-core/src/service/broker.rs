@@ -203,6 +203,13 @@ pub struct BrowserFillOutcome {
 /// secret to [`BrowserFillHandler::execute_fill`]. A broker with no handler
 /// keeps `browser_fill` unsupported and never advertises `browserFill`.
 pub trait BrowserFillHandler: Send + Sync {
+    /// Whether the host consumes the lease through the owner redemption operation.
+    /// Such hosts receive an empty secret and must redeem before filling. Token
+    /// admission is read-only here; redemption consumes and audits the use.
+    fn redeems_browser_fill_lease(&self) -> bool {
+        false
+    }
+
     /// Resolves the live origin of `tab`, or refuses the fill.
     ///
     /// # Errors
@@ -338,6 +345,7 @@ pub struct Broker {
     pub(crate) policy_integrity: Option<PolicyIntegrityEvent>,
     pub(crate) approvals: Mutex<BTreeMap<Uuid, PendingApproval>>,
     approvals_seq: watch::Sender<u64>,
+    browser_redemption: Mutex<()>,
     acl_degraded: bool,
     transport_token: String,
     inflight: AtomicUsize,
@@ -385,6 +393,7 @@ impl Broker {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (approvals_seq, _approvals_rx) = watch::channel(0_u64);
         let broker = Arc::new(Self {
+            browser_redemption: Mutex::new(()),
             writer: Mutex::new(Some(writer)),
             home: config.home.clone(),
             identity,
@@ -767,6 +776,8 @@ impl Broker {
             "principal": context.principal,
             "expires_at": expires_at,
             "item_id": context.item_id.to_string(),
+            "max_uses": max_uses,
+            "purpose": serde_json::to_value(WirePurpose::from_lease(&context.purpose))?,
         });
         store.set_meta(
             &format!("lease_meta:{}", lease.lease_id),
@@ -793,6 +804,91 @@ impl Broker {
             Some(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
             None => Ok(None),
         }
+    }
+
+    /// Redeems one live browser-fill lease by id and returns the bound item's secret.
+    ///
+    /// This is the owner channel's answer to the double prompt: a fill the user already approved
+    /// with presence is authorized by its lease, so the GUI must not prompt again to read the
+    /// value. No token and no secret crosses the GUI bridge, and the check is not an oracle: it
+    /// refuses unless every scope a token redemption enforces also holds here. The lease must be
+    /// a registered, unrevoked, unexpired `browser_fill` lease whose item and origin match the
+    /// request exactly, and one use is consumed on success, so a single approval cannot be
+    /// replayed into repeated reads.
+    ///
+    /// # Errors
+    /// Returns [`BrokerError::Denied`] for any scope mismatch, expiry, exhaustion, revocation or
+    /// store failure; every refusal is the same code.
+    pub fn owner_redeem_browser_fill(
+        &self,
+        lease_id: Uuid,
+        item_id: &ItemId,
+        origin: &str,
+    ) -> Result<Zeroizing<String>, BrokerError> {
+        let mut principal = "owner".to_owned();
+        let mut reason = "redeem_unavailable";
+        let result = (|| {
+            // Concurrent owner requests must not load the same pre-consumption state.
+            let _guard = self.browser_redemption.lock().map_err(|_| BrokerError::Denied)?;
+            let item_text = String::from(item_id.clone());
+            let meta = self.lease_meta(lease_id)?.ok_or(BrokerError::Denied)?;
+            principal.clone_from(&meta.principal);
+            reason = "redeem_scope_mismatch";
+            let scoped = meta.item_id == item_text
+                && matches!(
+                    &meta.purpose,
+                    Some(WirePurpose::BrowserFill { origin: leased }) if leased.as_str() == origin
+                );
+            if !scoped {
+                return Err(BrokerError::Denied);
+            }
+            reason = "redeem_legacy_metadata";
+            let max_uses = meta.max_uses.ok_or(BrokerError::Denied)?;
+            reason = "redeem_unavailable";
+            let mut store = self.store()?;
+            let mut leases = self.lease_state(&store)?;
+            let consumed = leases.consume_by_id(
+                &lease_id,
+                &item_text,
+                &meta.principal,
+                max_uses,
+                meta.expires_at,
+                now_secs(),
+            );
+            if let Err(error) = consumed {
+                reason = match error {
+                    crate::lease::LeaseError::Expired => "redeem_lease_expired",
+                    crate::lease::LeaseError::MaxUsesExceeded => "redeem_lease_exhausted",
+                    _ => "redeem_lease_revoked",
+                };
+                return Err(BrokerError::Denied);
+            }
+            let epoch = leases.state_epoch();
+            sync_epoch_anchor(&mut store, epoch)?;
+            drop(leases);
+            let item = store.get(item_id)?;
+            if item.item.origin.as_deref() != Some(origin) {
+                reason = "redeem_scope_mismatch";
+                return Err(BrokerError::Denied);
+            }
+            self.record(
+                Event::LeaseUsed,
+                &meta.principal,
+                Some(item_id.clone()),
+                Some(lease_id),
+                Some("browser".to_owned()),
+                None,
+            )?;
+            Ok(secret_from(item.item.secret))
+        })();
+        result.map_err(|_: BrokerError| {
+            if let Err(error) = self.record_denied(
+                Event::LeaseDenied, &principal, Some(item_id.clone()), Some(lease_id), reason,
+            ) {
+                eprintln!("could not audit browser lease refusal: {error}");
+            }
+            BrokerError::Denied
+        })
     }
 
     pub(crate) fn evaluate(
@@ -885,11 +981,17 @@ impl Drop for RequestGuard<'_> {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct LeaseMeta {
-    pub principal: String,
-    pub expires_at: i64,
-    pub item_id: String,
+    pub(crate) principal: String,
+    pub(crate) expires_at: i64,
+    pub(crate) item_id: String,
+    /// Absent on rows written before the owner redemption op existed.
+    #[serde(default)]
+    pub(crate) max_uses: Option<u32>,
+    /// The purpose as issued, so an owner redemption re-checks it without a token.
+    #[serde(default)]
+    pub(crate) purpose: Option<WirePurpose>,
 }
 
 fn purpose_kind(purpose: &Purpose) -> &'static str {
@@ -972,6 +1074,7 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "device.remove"
             | "revoke"
             | "lease.issue"
+            | "lease.redeem_browser_fill"
             | "owner_reveal"
             | "owner_decide"
             | "owner_approvals_list"
@@ -1060,6 +1163,7 @@ mod tests {
         assert!(is_forbidden_agent_method("approvals.decide"));
         assert!(is_forbidden_agent_method("reveal"));
         assert!(is_forbidden_agent_method("lease.issue"));
+        assert!(is_forbidden_agent_method("lease.redeem_browser_fill"));
         assert!(!is_forbidden_agent_method("request_lease"));
     }
 

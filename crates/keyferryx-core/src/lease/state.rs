@@ -274,6 +274,61 @@ impl<'a> LeaseStateStore<'a> {
         Ok(())
     }
 
+    /// Consumes one use of a browser-fill lease identified only by its id.
+    ///
+    /// This is the token-free counterpart of [`LeaseStateStore::consume`], for a caller that
+    /// authorized itself through the owner channel and holds no signed token. It enforces the
+    /// same invariants: signed state integrity, registration, item/principal/all revocation,
+    /// expiry and the use ceiling. `max_uses` and `expires_at` come from the broker's own lease
+    /// metadata, so a caller cannot raise either.
+    ///
+    /// # Errors
+    /// Returns [`LeaseError::Revoked`] for unknown, unregistered or revoked leases,
+    /// [`LeaseError::Expired`] past `expires_at` and [`LeaseError::MaxUsesExceeded`] at the ceiling.
+    pub fn consume_by_id(
+        &mut self,
+        lease_id: &Uuid,
+        item_id: &str,
+        principal: &str,
+        max_uses: u32,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<(), LeaseError> {
+        if self.integrity_failed {
+            return Err(LeaseError::Revoked);
+        }
+        let scope_blocked = self.state.revoke_all
+            || self.state.revoked_principals.contains(principal)
+            || self.state.revoked_items.contains(item_id)
+            || self
+                .state
+                .records
+                .iter()
+                .any(|record| &record.lease_id == lease_id && record.revoked);
+        if !self.is_registered(lease_id) || scope_blocked {
+            return Err(LeaseError::Revoked);
+        }
+        if now >= expires_at {
+            return Err(LeaseError::Expired);
+        }
+        let record = self
+            .state
+            .records
+            .iter_mut()
+            .find(|record| &record.lease_id == lease_id)
+            .ok_or(LeaseStoreError::IntegrityFailed)?;
+        let next = record
+            .uses
+            .checked_add(1)
+            .ok_or(LeaseError::MaxUsesExceeded)?;
+        if next > max_uses {
+            return Err(LeaseError::MaxUsesExceeded);
+        }
+        record.uses = next;
+        self.save()?;
+        Ok(())
+    }
+
     /// Revoke one lease id.
     ///
     /// # Errors

@@ -721,6 +721,30 @@ pub async fn dispatch_owner(
             let secret = broker.owner_reveal(&id)?;
             Ok(json!({ "secret": secret.as_str() }))
         }
+        "lease.redeem_browser_fill" => {
+            let parsed = (|| {
+                let lease_id = parse_uuid(params, "lease_id")?;
+                let item_id = match params.get("item_id") {
+                    Some(value) => super::broker::parse_item_id(value)?,
+                    None => return Err(BrokerError::BadRequest("item_id is required".into())),
+                };
+                let origin = params
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| BrokerError::BadRequest("origin is required".into()))?;
+                Ok::<_, BrokerError>((lease_id, item_id, origin))
+            })();
+            let (lease_id, item_id, origin) = parsed.map_err(|_| {
+                if let Err(error) = broker.record_denied(
+                    Event::LeaseDenied, "owner", None, None, "redeem_invalid_request",
+                ) {
+                    eprintln!("could not audit browser lease refusal: {error}");
+                }
+                BrokerError::Denied
+            })?;
+            let secret = broker.owner_redeem_browser_fill(lease_id, &item_id, origin)?;
+            Ok(json!({ "secret": secret.as_str() }))
+        }
         "import" => {
             let format = params
                 .get("format")

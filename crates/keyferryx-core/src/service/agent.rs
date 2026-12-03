@@ -287,11 +287,21 @@ async fn exec(
         Some(_) => return Err(BrokerError::Exec(super::exec::ExecError::InvalidCwd)),
         None => None,
     };
+    let requested_program = match params.get("program") {
+        Some(Value::String(path)) if !path.is_empty() => Some(PathBuf::from(path)),
+        None | Some(Value::Null | Value::String(_)) => None,
+        Some(_) => {
+            return Err(BrokerError::Exec(super::exec::ExecError::InvalidArgs(
+                "program must be a string".to_owned(),
+            )))
+        }
+    };
     let request = super::exec::ExecRequest {
         principal: principal.as_str(),
         token,
         params: &argv,
         cwd: cwd.as_deref(),
+        requested_program: requested_program.as_deref(),
     };
     let result = super::exec::execute(broker, &request)
         .await

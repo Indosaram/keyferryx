@@ -34,6 +34,8 @@ pub enum ExecError {
     WrongPurpose,
     #[error("pinned program changed on disk")]
     ProgramChanged,
+    #[error("requested program is not the program pinned by this lease")]
+    ProgramMismatch,
     #[error("interpreter execution was not approved for this lease")]
     InterpreterRefused,
     #[error("argv parameters are invalid: {0}")]
@@ -64,6 +66,7 @@ impl ExecError {
             Self::MissingLease => "MISSING_LEASE",
             Self::WrongPurpose => "WRONG_PURPOSE",
             Self::ProgramChanged => "PROGRAM_CHANGED",
+            Self::ProgramMismatch => "PROGRAM_MISMATCH",
             Self::InterpreterRefused => "INTERPRETER_REFUSED",
             Self::InvalidArgs(_) => "INVALID_ARGS",
             Self::InvalidCwd => "INVALID_CWD",
@@ -114,6 +117,10 @@ pub struct ExecRequest<'a> {
     pub token: &'a str,
     pub params: &'a HashMap<String, String>,
     pub cwd: Option<&'a Path>,
+    /// The program the caller asked to run, if it named one. A lease pins exactly one
+    /// program; naming any other (an interpreter included) is refused before any spawn
+    /// instead of being silently replaced by the pinned one.
+    pub requested_program: Option<&'a Path>,
 }
 
 /// Executes one lease-pinned program with a cleared, minimal environment.
@@ -154,6 +161,7 @@ fn exec_denial_reason(error: &ExecError) -> &'static str {
         }
         ExecError::Lease(crate::lease::LeaseError::MaxUsesExceeded) => "max_uses_exhausted",
         ExecError::ProgramChanged => "program_mismatch",
+        ExecError::ProgramMismatch => "requested_program_mismatch",
         _ => "policy_deny",
     }
 }
@@ -200,6 +208,12 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
     let canonical = std::fs::canonicalize(&program_path).map_err(|_| ExecError::ProgramChanged)?;
     if canonical != program_path || hash_executable(&canonical)? != program_sha256 {
         return Err(ExecError::ProgramChanged);
+    }
+    if let Some(requested) = request.requested_program {
+        let requested = std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
+        if requested != canonical {
+            return Err(ExecError::ProgramMismatch);
+        }
     }
     if is_interpreter(&canonical) && !interpreter_approved {
         return Err(ExecError::InterpreterRefused);

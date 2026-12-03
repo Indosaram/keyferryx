@@ -391,6 +391,32 @@ async fn exec_call(harness: &Harness, token: &str, argv: Value, cwd: Option<&Pat
 }
 
 #[tokio::test]
+async fn naming_a_different_program_than_the_lease_pins_is_refused_before_spawn() {
+    // Given: a lease pinned to the fixture binary.
+    let mut harness = Harness::new().await;
+    let program = fixture_program();
+    let token = exec_lease(&harness, &program, mode_slot(), false).await;
+    // When: the caller names a shell instead of the pinned program.
+    let params = json!({ "lease_token": token, "params": { "mode": "len" }, "program": "/bin/sh" });
+    let reply = roundtrip(&harness.socket(), &[request("exec", "exec", params)])
+        .await
+        .remove(0);
+    // Then: refused with a named code, and the single-use lease is still unspent.
+    assert_eq!(error_code(&reply), "PROGRAM_MISMATCH");
+    let params = json!({
+        "lease_token": token,
+        "params": { "mode": "len" },
+        "program": program.to_string_lossy(),
+    });
+    let ran = roundtrip(&harness.socket(), &[request("exec2", "exec", params)])
+        .await
+        .remove(0);
+    assert!(ran.error.is_none(), "naming the pinned program runs it: {:?}", ran.error);
+    assert_eq!(result(&ran)["exit_code"], json!(0));
+    harness.stop().await;
+}
+
+#[tokio::test]
 async fn interpreter_programs_are_refused_without_approval() {
     let mut harness = Harness::new().await;
     for program in ["/usr/bin/env", "/bin/sh"] {

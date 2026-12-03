@@ -92,8 +92,16 @@ impl BrowserFillHandler for RedeemingHandler {
         request: BrowserFillRequest,
     ) -> BrowserFillFuture<'a, BrowserFillOutcome> {
         Box::pin(async move {
-            assert!(request.secret.is_empty(), "proxy receives no decrypted copy");
-            let broker = self.broker.lock().expect("broker").clone().expect("installed");
+            assert!(
+                request.secret.is_empty(),
+                "proxy receives no decrypted copy"
+            );
+            let broker = self
+                .broker
+                .lock()
+                .expect("broker")
+                .clone()
+                .expect("installed");
             let secret = broker.owner_redeem_browser_fill(
                 request.lease_id,
                 &request.item_id,
@@ -567,7 +575,9 @@ async fn owner_redemption_consumes_a_use_and_refuses_once_exhausted() {
     .await;
     assert_eq!(second["error"]["code"], "DENIED", "{second}");
     let audit = harness.broker.owner_audit_tail(50).expect("audit tail");
-    assert!(audit.iter().any(|line| line.contains("redeem_lease_exhausted")));
+    assert!(audit
+        .iter()
+        .any(|line| line.contains("redeem_lease_exhausted")));
     harness.broker.shutdown().await.expect("shutdown");
 }
 
@@ -628,7 +638,9 @@ async fn owner_redemption_refuses_an_expired_lease() {
     .await;
     assert_eq!(reply["error"]["code"], "DENIED", "{reply}");
     let audit = harness.broker.owner_audit_tail(50).expect("audit tail");
-    assert!(audit.iter().any(|line| line.contains("redeem_lease_expired")));
+    assert!(audit
+        .iter()
+        .any(|line| line.contains("redeem_lease_expired")));
     harness.broker.shutdown().await.expect("shutdown");
 }
 
@@ -655,9 +667,9 @@ async fn owner_redemption_refuses_legacy_missing_and_malformed_metadata() {
         let (lease_id, _) = browser_lease(&harness.broker, &item, ORIGIN).await;
         let mut store = harness.broker.store_for_test().expect("store");
         let key = format!("lease_meta:{lease_id}");
-        let mut meta: Value = serde_json::from_slice(
-            &store.get_meta(&key).expect("meta").expect("row"),
-        ).expect("json");
+        let mut meta: Value =
+            serde_json::from_slice(&store.get_meta(&key).expect("meta").expect("row"))
+                .expect("json");
         if field == "max_uses" || field == "both" {
             meta.as_object_mut().expect("object").remove("max_uses");
         }
@@ -721,7 +733,9 @@ async fn owner_redemption_honors_principal_item_and_all_revocation() {
         .await;
         assert_eq!(reply["error"]["code"], "DENIED", "{scope}: {reply}");
         let audit = harness.broker.owner_audit_tail(50).expect("audit");
-        assert!(audit.iter().any(|line| line.contains("redeem_lease_revoked")));
+        assert!(audit
+            .iter()
+            .any(|line| line.contains("redeem_lease_revoked")));
         harness.broker.shutdown().await.expect("shutdown");
     }
 }

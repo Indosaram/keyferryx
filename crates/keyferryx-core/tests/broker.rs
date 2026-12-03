@@ -77,7 +77,10 @@ async fn owner_issued_lease_carries_a_pinned_exec_that_agents_cannot_request() {
         .expect("owner issues the lease");
     // Then: the token verifies with that purpose bound and the item readable.
     let store = harness.broker.store_for_test().expect("store");
-    let leases = harness.broker.lease_state_for_test(&store).expect("lease state");
+    let leases = harness
+        .broker
+        .lease_state_for_test(&store)
+        .expect("lease state");
     let verified = keyferryx_core::lease::decode_verified(&grant.token, &leases)
         .expect("issued token verifies and is registered");
     assert!(matches!(

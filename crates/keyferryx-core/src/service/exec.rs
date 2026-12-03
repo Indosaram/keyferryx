@@ -210,7 +210,8 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
         return Err(ExecError::ProgramChanged);
     }
     if let Some(requested) = request.requested_program {
-        let requested = std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
+        let requested =
+            std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
         if requested != canonical {
             return Err(ExecError::ProgramMismatch);
         }

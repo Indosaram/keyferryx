@@ -676,7 +676,7 @@ impl Broker {
         Ok(())
     }
 
-    fn policy_snapshot(&self) -> Result<Policy, BrokerError> {
+    pub(crate) fn policy_snapshot(&self) -> Result<Policy, BrokerError> {
         self.policy
             .lock()
             .map(|policy| policy.clone())

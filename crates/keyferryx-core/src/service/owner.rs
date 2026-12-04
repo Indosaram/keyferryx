@@ -19,7 +19,7 @@ use crate::lease::{
     is_interpreter, revoke_all, revoke_item as revoke_lease_item, revoke_lease, revoke_principal,
     Purpose,
 };
-use crate::policy::PolicyDecision;
+use crate::policy::{PolicyDecision, PolicyEngine, PolicyRequest};
 use crate::presence::{PresenceError, PresenceMethod};
 use crate::store::{Item, ItemId, ItemKind, SecretString};
 
@@ -407,6 +407,20 @@ impl Broker {
             "toml": toml_text,
             "integrity": self.policy_integrity.map(|event| event.to_string()),
         }))
+    }
+
+    /// Evaluates a request against the policy this broker verified when it loaded (signature,
+    /// version and rollback floor), the same policy every local lease decision uses.
+    ///
+    /// A host that decides on behalf of another machine (a remote sealed lease) calls this
+    /// instead of re-parsing `owner_policy_show`, whose `toml` field is the stored signed
+    /// envelope rather than policy text.
+    ///
+    /// # Errors
+    /// Returns a poisoned-lock transport error.
+    pub fn evaluate_policy(&self, request: &PolicyRequest) -> Result<PolicyDecision, BrokerError> {
+        let policy = self.policy_snapshot()?;
+        Ok(PolicyEngine::new(&policy).evaluate(request))
     }
 
     /// Revokes a target after broker-side presence confirmation.

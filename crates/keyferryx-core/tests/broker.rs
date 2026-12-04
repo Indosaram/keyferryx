@@ -92,6 +92,38 @@ async fn owner_issued_lease_carries_a_pinned_exec_that_agents_cannot_request() {
     harness.broker.shutdown().await.expect("shutdown");
 }
 
+/// A host deciding for another machine gets the same verdict the applied policy gives: the
+/// verified policy, not the stored envelope text that `policy.show` returns.
+#[cfg(unix)]
+#[tokio::test]
+async fn evaluate_policy_uses_the_applied_signed_policy() {
+    let harness = Harness::with_config(accepting(), Duration::from_secs(2));
+    let request = keyferryx_core::policy::PolicyRequest {
+        principal: "ferryx:remote:machine-b".to_owned(),
+        machine: "machine-b".to_owned(),
+        item_id: uuid::Uuid::new_v4(),
+        item_tags: Vec::new(),
+        purpose_kind: keyferryx_core::policy::PolicyPurposeKind::Exec,
+        is_interpreter_exec: false,
+    };
+    // No rule yet: the engine asks.
+    assert!(matches!(
+        harness.broker.evaluate_policy(&request).expect("evaluate"),
+        keyferryx_core::policy::PolicyDecision::Ask { .. }
+    ));
+    harness
+        .broker
+        .owner_policy_apply(
+            "[[rule]]\nmatch = { principal = \"*\", machine = \"*\", item = \"*\", purpose = \"*\" }\naction = \"allow\"\nttl = \"1h\"\nmax_uses = 32\n",
+        )
+        .expect("apply allow policy");
+    assert!(matches!(
+        harness.broker.evaluate_policy(&request).expect("evaluate"),
+        keyferryx_core::policy::PolicyDecision::Allow { max_uses: 32, .. }
+    ));
+    harness.broker.shutdown().await.expect("shutdown");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn owner_issue_lease_requires_presence_and_refuses_unacknowledged_interpreter() {

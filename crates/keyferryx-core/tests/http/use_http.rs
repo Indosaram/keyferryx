@@ -182,3 +182,83 @@ async fn a_needed_secret_returns_the_item_the_owner_registers_and_never_its_valu
     assert_eq!(again["registered"], json!(false));
     harness.shutdown().await;
 }
+
+struct SecondBroker(std::sync::Arc<keyferryx_core::service::Broker>);
+
+impl keyferryx_core::service::holder::Holder for SecondBroker {
+    fn call<'a>(
+        &'a self,
+        principal: &'a str,
+        method: &'a str,
+        params: Value,
+    ) -> keyferryx_core::service::holder::HolderFuture<'a> {
+        use keyferryx_core::service::{error_code, holder};
+        Box::pin(async move {
+            let principal = holder::machine_principal("linux-box", principal).expect("principal");
+            holder::serve_machine(&self.0, &principal, method, &params)
+                .await
+                .map_err(|error| holder::HolderError {
+                    code: error_code(&error).to_owned(),
+                    message: error.to_string(),
+                })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_machine_without_the_item_uses_it_through_its_holder() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header(HEADER, format!("Bearer {SECRET}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(SECRET))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let holder = Harness::new();
+    let id = holder.item(ITEM);
+    holder
+        .broker
+        .owner_item_patch(&id, delivery(&allow(&server)))
+        .expect("set delivery");
+    holder
+        .broker
+        .owner_grant_create(
+            "machine:linux-box/*",
+            &id,
+            keyferryx_core::lease::LeasePurpose::http(
+                keyferryx_core::lease::HttpPurpose::new(
+                    allow(&server),
+                    HEADER,
+                    Some("Bearer ".to_owned()),
+                )
+                .expect("rule"),
+            )
+            .expect("purpose"),
+            keyferryx_core::service::grants::GrantLimits {
+                ttl_seconds: 600,
+                max_uses: 1,
+            },
+        )
+        .expect("grant");
+    let mut remote = Harness::new();
+    remote
+        .broker
+        .set_holder(Some(std::sync::Arc::new(SecondBroker(
+            std::sync::Arc::clone(&holder.broker),
+        ))));
+
+    let listed = remote
+        .dispatch("list_items", json!({}))
+        .await
+        .expect("list");
+    assert_eq!(listed[0]["id"], json!(ITEM));
+    let reply = remote
+        .dispatch("use.http", call(&server))
+        .await
+        .expect("use through the holder");
+    assert_eq!(reply["status"], json!(200));
+    assert!(!reply.to_string().contains(SECRET));
+    assert!(remote.broker.owner_items_list().expect("items").is_empty());
+    remote.shutdown().await;
+    holder.shutdown().await;
+}

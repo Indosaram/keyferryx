@@ -87,6 +87,8 @@ pub enum BrokerError {
     Provider(crate::provider::ProviderError),
     #[error(transparent)]
     Use(#[from] super::use_layer::UseError),
+    #[error(transparent)]
+    Holder(super::holder::HolderError),
 }
 
 impl From<AuditError> for BrokerError {
@@ -357,6 +359,7 @@ pub struct Broker {
     browser_redemption: Mutex<()>,
     providers: Mutex<crate::provider::Providers>,
     grants: Mutex<()>,
+    holder: Mutex<Option<Arc<dyn super::holder::Holder>>>,
     acl_degraded: bool,
     transport_token: String,
     inflight: AtomicUsize,
@@ -409,6 +412,7 @@ impl Broker {
             browser_redemption: Mutex::new(()),
             providers: Mutex::new(providers.unwrap_or_default()),
             grants: Mutex::new(()),
+            holder: Mutex::new(None),
             writer: Mutex::new(Some(writer)),
             home: config.home.clone(),
             identity,
@@ -708,6 +712,21 @@ impl Broker {
     ) -> Result<Zeroizing<String>, BrokerError> {
         let providers = self.providers()?.clone();
         Ok(providers.resolve(item).await?)
+    }
+
+    /// Sets or clears the machine asked for items this vault does not have.
+    pub fn set_holder(&self, holder: Option<Arc<dyn super::holder::Holder>>) {
+        *self
+            .holder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = holder;
+    }
+
+    pub(super) fn holder(&self) -> Option<Arc<dyn super::holder::Holder>> {
+        self.holder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub(super) fn grants_lock(&self) -> Result<MutexGuard<'_, ()>, BrokerError> {

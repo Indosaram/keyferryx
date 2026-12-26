@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::audit::Event;
 use crate::lease::{is_interpreter, ArgSlot, ExecLeaseInput, HttpPurpose, LeasePurpose, Purpose};
-use crate::store::{Item, ItemId, SecretString};
+use crate::store::{Item, ItemId, SecretString, StoreError};
 
 use super::broker::{now_secs, Broker, BrokerError};
 use super::protocol::{
@@ -98,7 +98,11 @@ pub(super) fn find_item(broker: &Broker, wanted: &str) -> Result<Item, BrokerErr
             first.id
         }
     };
-    Ok(store.get(&id)?.item)
+    match store.get(&id) {
+        Ok(stored) => Ok(stored.item),
+        Err(StoreError::NotFound) => Err(UseError::ItemNotFound.into()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn http_delivery(item: &Item) -> Result<HttpPurpose, BrokerError> {

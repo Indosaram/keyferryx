@@ -83,10 +83,21 @@ pub async fn dispatch(
     request: &Envelope,
     transport_token: Option<&str>,
 ) -> Result<Value, BrokerError> {
+    if let Some(reply) =
+        super::holder::forward(broker, principal, &request.method, &request.params).await
+    {
+        return reply;
+    }
     match AgentMethod::parse(&request.method) {
         AgentMethod::Hello => hello(broker, principal, &request.params, transport_token).await,
         AgentMethod::Status => status(broker).await,
-        AgentMethod::ListItems => list_items(broker).await,
+        AgentMethod::ListItems => {
+            let mut items = list_local_items(broker)?;
+            if let Some(list) = items.as_array_mut() {
+                list.extend(super::holder::items(broker, principal).await?);
+            }
+            Ok(items)
+        }
         AgentMethod::Register => register(broker, &request.params).await,
         AgentMethod::RequestLease => request_lease(broker, principal, &request.params).await,
         AgentMethod::Exec => exec(broker, principal, &request.params).await,
@@ -166,7 +177,7 @@ async fn status(broker: &Arc<Broker>) -> Result<Value, BrokerError> {
     })?)
 }
 
-async fn list_items(broker: &Arc<Broker>) -> Result<Value, BrokerError> {
+pub(super) fn list_local_items(broker: &Broker) -> Result<Value, BrokerError> {
     let store = broker.store()?;
     let summaries = store
         .list()?
@@ -380,7 +391,7 @@ async fn lease_status(
     })?)
 }
 
-async fn browser_fill(
+pub(super) async fn browser_fill(
     broker: &Arc<Broker>,
     principal: &Principal,
     params: &Value,
@@ -709,7 +720,7 @@ pub async fn handle_line(
     }
 }
 
-fn error_code(error: &BrokerError) -> &'static str {
+fn error_code(error: &BrokerError) -> &str {
     super::error_code(error)
 }
 

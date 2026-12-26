@@ -5,6 +5,7 @@ pub mod broker;
 pub mod capability;
 pub mod exec;
 pub mod grants;
+pub mod holder;
 pub mod http;
 pub mod http_error;
 pub mod http_policy;
@@ -32,7 +33,7 @@ pub use server::{default_endpoints, start_all, stop_all};
 
 /// Maps a broker error to the stable wire error code shared by both surfaces.
 #[must_use]
-pub fn error_code(error: &BrokerError) -> &'static str {
+pub fn error_code(error: &BrokerError) -> &str {
     match error {
         BrokerError::Busy => "BROKER_BUSY",
         BrokerError::Stopped => "BROKER_STOPPED",
@@ -58,6 +59,7 @@ pub fn error_code(error: &BrokerError) -> &'static str {
         BrokerError::Http(error) => http_error::error_code(error),
         BrokerError::Provider(error) => error.code(),
         BrokerError::Use(error) => error.code(),
+        BrokerError::Holder(error) => &error.code,
     }
 }
 

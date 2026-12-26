@@ -104,9 +104,9 @@ fn host_allowed(host: &str, port: Option<u16>, host_allow: &[String]) -> bool {
 /// Splits `host:port`. The colons inside a bracketed IPv6 address belong to the host.
 fn split_port(entry: &str) -> (&str, Option<u16>) {
     match entry.rsplit_once(':') {
-        Some((host, port)) if !host.contains(':') || host.ends_with(']') => {
-            port.parse().map_or((entry, None), |port| (host, Some(port)))
-        }
+        Some((host, port)) if !host.contains(':') || host.ends_with(']') => port
+            .parse()
+            .map_or((entry, None), |port| (host, Some(port))),
         _ => (entry, None),
     }
 }

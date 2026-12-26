@@ -6,6 +6,7 @@ use crate::{
     store::{Item, ItemId, ItemKind, SecretString},
 };
 
+mod causal_sync;
 mod crud;
 mod integrity;
 mod rekey;

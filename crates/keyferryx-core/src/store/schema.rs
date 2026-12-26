@@ -1,4 +1,4 @@
-//! Database location, pragmas, and DDL.
+//! Database location, pragmas, DDL, and forward schema migration.
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -9,6 +9,9 @@ use rusqlite::Connection;
 
 use crate::store::StoreError;
 
+/// Current SQLite `PRAGMA user_version` after all forward migrations.
+pub(super) const SCHEMA_VERSION: i64 = 2;
+
 const SCHEMA: &str = "
 PRAGMA journal_mode = DELETE;
 PRAGMA synchronous = FULL;
@@ -18,7 +21,8 @@ CREATE TABLE IF NOT EXISTS items (
     version INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0,
-    blob BLOB
+    blob BLOB,
+    tombstone_blob BLOB
 );
 CREATE TABLE IF NOT EXISTS devices (
     device_id TEXT PRIMARY KEY,
@@ -63,7 +67,8 @@ pub(crate) fn home_from(
     }
 }
 
-/// Opens `<home>/vault.db`, creating the directory and schema when absent.
+/// Opens `<home>/vault.db`, creating the directory and schema and applying any
+/// forward migrations when opening an older database.
 pub(super) fn connect(home: &Path) -> Result<Connection, StoreError> {
     #[cfg(unix)]
     let created = !home.exists();
@@ -83,5 +88,27 @@ pub(super) fn connect(home: &Path) -> Result<Connection, StoreError> {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
     connection.execute_batch(SCHEMA)?;
+    migrate(&connection)?;
     Ok(connection)
+}
+
+/// Forward-only schema migration for databases created by earlier builds.
+fn migrate(connection: &Connection) -> Result<(), StoreError> {
+    let mut statement = connection.prepare("PRAGMA table_info(items)")?;
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+
+    let has_tombstone_blob = columns.iter().any(|name| name == "tombstone_blob");
+    if !has_tombstone_blob {
+        connection.execute("ALTER TABLE items ADD COLUMN tombstone_blob BLOB", [])?;
+    }
+
+    let current_version: i64 =
+        connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current_version < SCHEMA_VERSION {
+        connection.execute_batch("PRAGMA user_version = 2;")?;
+    }
+    Ok(())
 }

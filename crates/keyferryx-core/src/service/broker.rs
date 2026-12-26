@@ -594,6 +594,30 @@ impl Broker {
         self.lease_state(store)
     }
 
+    /// Merges an authenticated sync record into the broker's store, writing an audit entry
+    /// whenever more than 16 concurrent heads were trimmed to the newest 16.
+    ///
+    /// # Errors
+    /// Returns store authentication/integrity failures and audit failures.
+    pub fn merge_apply(
+        &self,
+        incoming: &crate::store::SyncRecord,
+    ) -> Result<crate::store::MergeApplyOutcome, BrokerError> {
+        let mut store = self.store()?;
+        let report = store.merge_apply_detailed(incoming)?;
+        if report.heads_dropped > 0 {
+            self.record(
+                Event::ItemHeadsCapped,
+                "sync",
+                Some(incoming.id.clone()),
+                None,
+                Some(format!("dropped:{}", report.heads_dropped)),
+                None,
+            )?;
+        }
+        Ok(report.outcome)
+    }
+
     pub(crate) fn audit(&self) -> Result<MutexGuard<'_, Audit>, BrokerError> {
         self.audit
             .lock()
@@ -1041,6 +1065,7 @@ pub(crate) fn confirmation_method(method: PresenceMethod) -> &'static str {
         PresenceMethod::WindowsHello => "windows_hello",
         PresenceMethod::Polkit => "polkit",
         PresenceMethod::Scripted => "scripted",
+        PresenceMethod::RemoteAttested => "remote_attested",
     }
 }
 
@@ -1077,6 +1102,9 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "item.add"
             | "item.update"
             | "item.delete"
+            | "item.versions"
+            | "item.resolve"
+            | "item.restore"
             | "device.add"
             | "device.remove"
             | "revoke"
@@ -1084,8 +1112,12 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "lease.redeem_browser_fill"
             | "owner_reveal"
             | "owner_decide"
+            | "owner_decide_attested"
+            | "approvals.decide_attested"
             | "owner_approvals_list"
             | "owner_policy_apply"
+            | "policy.apply_synced"
+            | "apply_synced_policy"
             | "session.mint"
             | "session.revoke"
             | "audit.stats"

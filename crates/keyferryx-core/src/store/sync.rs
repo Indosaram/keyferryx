@@ -1,17 +1,14 @@
-//! Additive encrypted-blob access for multi-device sync.
+//! Additive encrypted-blob access and causal multi-value merge for multi-device sync.
 //!
-//! Sync peers exchange only opaque age ciphertext. This module reads and writes the exact
-//! blob bytes the store owns; no private key or plaintext is exposed.
+//! Sync peers exchange only opaque age ciphertext. This module verifies writer Ed25519
+//! signatures, decrypts and merges multi-value register (`heads` / `ancestors`) payloads
+//! inside the store, and persists sealed causal tombstones in `items.tombstone_blob`.
 //!
 //! A record is accepted only when it is signed by an enrolled, unrevoked device and
 //! that signature verifies against the Ed25519 key this store has on file for the
-//! named writer. The writer id is *not* authentication on its own: it is a string a
-//! relay can copy from any observed record, so the check that matters is the
-//! signature over the record body. A relay that holds only ciphertext therefore
-//! cannot mint, tombstone or replace an item, because it has no device key to sign
-//! with. Inside a single homed vault this stops a hostile relay; it does not make the
-//! device registry itself trustworthy, since a same-UID writer can still enroll a
-//! device row of its own (see the threat model).
+//! named writer. The sealed tombstone payload, when present, carries its own separate
+//! signature by the same writer while leaving [`SyncRecord::preimage`] byte-identical so
+//! relays can strip the tombstone payload for older peers.
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -19,15 +16,20 @@ use sha2::{Digest as _, Sha256};
 
 use crate::identity::Identity;
 use crate::store::{
-    devices::{read_device, write_meta},
-    types::ItemId,
-    Store, StoreError,
+    codec::{self, SealedPayload, SealedRestorable, SealedTombstone},
+    devices::{delete_meta, read_device, read_meta, write_meta},
+    mvr::{legacy_head, ItemContent, ItemState},
+    now, restorable_meta_key,
+    types::{ItemId, Version},
+    writer_meta_key, Store, StoreError,
 };
 
 /// Domain separator: a sync-record signature can never be replayed as another type.
 const SIGNATURE_DOMAIN: &[u8] = b"keyferryx-sync-record-v1\0";
+/// Domain separator for the separate signature over a sealed tombstone payload.
+const TOMBSTONE_SIGNATURE_DOMAIN: &[u8] = b"keyferryx-sync-tombstone-v1\0";
 
-/// Wire record carrying an item id, version and encrypted blob.
+/// Wire record carrying an item id, version, encrypted blob, and optional sealed tombstone.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyncRecord {
     pub id: ItemId,
@@ -38,6 +40,11 @@ pub struct SyncRecord {
     pub writer_device_id: String,
     /// Ed25519 signature by `writer_device_id` over [`SyncRecord::preimage`].
     pub signature: Vec<u8>,
+    /// Optional age-encrypted tombstone payload (`SealedTombstone`).
+    pub tombstone_blob: Option<Vec<u8>>,
+    /// Separate Ed25519 signature by `writer_device_id` over
+    /// [`SyncRecord::tombstone_preimage`]. Required whenever `tombstone_blob` is `Some`.
+    pub tombstone_signature: Option<Vec<u8>>,
 }
 
 impl SyncRecord {
@@ -45,9 +52,10 @@ impl SyncRecord {
     ///
     /// Every field that changes what the row becomes is bound: the item id, the
     /// version, the timestamp, the tombstone flag, a digest of the exact blob, and
-    /// the writer id. The blob is hashed rather than copied so a large ciphertext
-    /// is signed cheaply while still being the bytes that get stored.
-    fn preimage(&self) -> Vec<u8> {
+    /// the writer id. This preimage deliberately excludes `tombstone_blob` so a relay
+    /// can strip the sealed tombstone for older peers without invalidating `signature`.
+    #[must_use]
+    pub fn preimage(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(SIGNATURE_DOMAIN.len() + self.id.to_string().len() + 64);
         bytes.extend_from_slice(SIGNATURE_DOMAIN);
         bytes.extend_from_slice(self.id.to_string().as_bytes());
@@ -60,30 +68,105 @@ impl SyncRecord {
         bytes
     }
 
-    /// Binds this record to `writer`: sets the writer id and signs the body.
-    ///
-    /// The writer must be the device the record claims, otherwise the store will
-    /// refuse it at apply time because the signature cannot verify against the
-    /// enrolled key for that id.
+    /// Canonical, domain-separated bytes signed by [`Self::tombstone_signature`] whenever
+    /// [`Self::tombstone_blob`] is present.
+    #[must_use]
+    pub fn tombstone_preimage(&self) -> Option<Vec<u8>> {
+        let tombstone_blob = self.tombstone_blob.as_deref()?;
+        let mut bytes = Vec::with_capacity(
+            TOMBSTONE_SIGNATURE_DOMAIN.len() + self.id.to_string().len() + 64,
+        );
+        bytes.extend_from_slice(TOMBSTONE_SIGNATURE_DOMAIN);
+        bytes.extend_from_slice(self.id.to_string().as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&self.version.to_be_bytes());
+        bytes.extend_from_slice(&self.updated_at.to_be_bytes());
+        bytes.push(u8::from(self.deleted));
+        bytes.extend_from_slice(&Sha256::digest(tombstone_blob));
+        bytes.extend_from_slice(self.writer_device_id.as_bytes());
+        Some(bytes)
+    }
+
+    /// Binds this record to `writer`: sets the writer id and signs [`Self::preimage`], plus
+    /// [`Self::tombstone_preimage`] when a sealed tombstone payload is attached.
     pub fn seal(&mut self, writer: &Identity) {
         self.writer_device_id = writer.device_id().to_string();
         self.signature = writer.sign(&self.preimage()).to_bytes().to_vec();
+        self.tombstone_signature = self
+            .tombstone_preimage()
+            .map(|preimage| writer.sign(&preimage).to_bytes().to_vec());
+    }
+
+    /// Strips the sealed tombstone payload and its signature so the record can be relayed
+    /// to an older peer while keeping [`Self::signature`] valid.
+    pub fn strip_tombstone(&mut self) {
+        self.tombstone_blob = None;
+        self.tombstone_signature = None;
     }
 }
 
-/// Key prefix for the per-item writer device id, stored in the opaque metadata table.
-const WRITER_KEY_PREFIX: &str = "sync_writer:";
+/// Raw encrypted row with routing metadata, including any sealed tombstone payload.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyncRow {
+    pub id: ItemId,
+    pub version: i64,
+    pub updated_at: i64,
+    pub deleted: bool,
+    pub writer_device_id: String,
+    pub blob: Option<Vec<u8>>,
+    pub tombstone_blob: Option<Vec<u8>>,
+}
+
+/// Outcome of [`Store::merge_apply`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MergeApplyOutcome {
+    /// Local state already matched the merge result at an equal or higher version.
+    Unchanged,
+    /// Incoming record matched the merge result at a higher version and was stored verbatim
+    /// (or a legacy tombstone / restorable head was stored without re-sealing).
+    Stored,
+    /// Merged state differed from both local and incoming (or needed a higher version),
+    /// so it was re-sealed locally at `max(local, incoming) + 1`.
+    Resealed,
+}
+
+/// Detailed outcome of [`Store::merge_apply_detailed`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MergeApplyReport {
+    pub outcome: MergeApplyOutcome,
+    pub version: Version,
+    /// Number of concurrent heads trimmed by the 16-head cap (`0` when uncapped).
+    pub heads_dropped: usize,
+}
 
 impl Store<'_> {
     /// Reads the raw encrypted blob and metadata for one item.
     ///
     /// # Errors
-    /// Returns [`StoreError::Integrity`] when a malformed id is stored.
+    /// Returns [`StoreError::Sqlite`] on database errors.
     pub fn sync_blob(&self, id: &ItemId) -> Result<Option<crate::store::SyncBlob>, StoreError> {
+        let Some(row) = self.sync_row(id)? else {
+            return Ok(None);
+        };
+        Ok(Some((
+            row.version,
+            row.updated_at,
+            row.deleted,
+            row.writer_device_id,
+            row.blob,
+        )))
+    }
+
+    /// Reads the raw encrypted row including any sealed tombstone payload.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::Sqlite`] on database errors.
+    pub fn sync_row(&self, id: &ItemId) -> Result<Option<SyncRow>, StoreError> {
         let row = self
             .connection
             .query_row(
-                "SELECT version, updated_at, deleted, blob FROM items WHERE id = ?1",
+                "SELECT version, updated_at, deleted, blob, tombstone_blob \
+                 FROM items WHERE id = ?1",
                 [id.to_string()],
                 |row| {
                     Ok((
@@ -91,40 +174,437 @@ impl Store<'_> {
                         row.get::<_, i64>(1)?,
                         row.get::<_, bool>(2)?,
                         row.get::<_, Option<Vec<u8>>>(3)?,
+                        row.get::<_, Option<Vec<u8>>>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((version, updated_at, deleted, blob)) = row else {
+        let Some((version, updated_at, deleted, blob, tombstone_blob)) = row else {
             return Ok(None);
         };
-        let writer = self
-            .get_meta(&format!("{WRITER_KEY_PREFIX}{id}"))?
+        let writer_device_id = self
+            .get_meta(&writer_meta_key(id))?
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .unwrap_or_default();
-        Ok(Some((version, updated_at, deleted, writer, blob)))
+        Ok(Some(SyncRow {
+            id: id.clone(),
+            version,
+            updated_at,
+            deleted,
+            writer_device_id,
+            blob,
+            tombstone_blob,
+        }))
     }
 
-    /// Applies one encrypted blob from an approved peer without decrypting it.
-    ///
-    /// Lamport versions never decrease; a lower version is a no-op. Conflict resolution is the
-    /// caller's responsibility, so this method preserves the winning record's exact version.
-    ///
-    /// The revocation check, the version check, the row write and the writer
-    /// attribution all run inside one immediate transaction. A device revoked on
-    /// another connection therefore cannot have a record it signed land afterwards,
-    /// and two connections racing on one item converge on the highest version rather
-    /// than interleaving a row with another record's writer.
-    ///
-    /// The signature binds the record's own item id, so a record signed for one item
-    /// is refused when presented under another. Without that check a relay holding a
-    /// single legitimately signed record could replay it against any id and tombstone
-    /// or overwrite a different item.
+    /// Lists every item id in `items`, including tombstones, in stable sorted order.
     ///
     /// # Errors
-    /// Returns [`StoreError::SyncUnauthenticated`] when the writer is not an active
-    /// enrolled device, the record signature does not verify against that device's
-    /// key, or `record` was signed for a different item id, and SQLite errors on write.
+    /// Returns [`StoreError::Integrity`] when a stored row id is malformed.
+    pub fn all_item_ids(&self) -> Result<Vec<ItemId>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id FROM items ORDER BY id")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(ItemId::try_from(row?).map_err(|_| StoreError::Integrity)?);
+        }
+        Ok(ids)
+    }
+
+    /// Verifies the writer signature (and tombstone signature when present), merges the
+    /// incoming record causally with any local state, and stores the result:
+    ///
+    /// - nothing (`Unchanged`) if the merged state equals the local state and the local
+    ///   version is not lower;
+    /// - the incoming record verbatim (`Stored`) if the merged state equals its state and
+    ///   its version is higher (or for legacy tombstones above the local version, keeping
+    ///   local heads sealed on this device as restorable);
+    /// - a local re-seal (`Resealed`) at `max(local, incoming) + 1` otherwise.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::SyncUnauthenticated`] when the writer or tombstone signature
+    /// fails verification, [`StoreError::Integrity`] when ciphertext fails authentication,
+    /// [`StoreError::VersionOverflow`] on counter overflow, and SQLite errors.
+    pub fn merge_apply(&mut self, incoming: &SyncRecord) -> Result<MergeApplyOutcome, StoreError> {
+        self.merge_apply_detailed(incoming)
+            .map(|report| report.outcome)
+    }
+
+    /// Same as [`Self::merge_apply`] while also reporting the resulting version and whether
+    /// more than 16 concurrent heads were trimmed (so a broker or sync caller can audit it).
+    ///
+    /// # Errors
+    /// As [`Self::merge_apply`].
+    pub fn merge_apply_detailed(
+        &mut self,
+        incoming: &SyncRecord,
+    ) -> Result<MergeApplyReport, StoreError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        authorize_writer(&transaction, self.identity, incoming)?;
+
+        let decoded_incoming = decode_incoming(incoming, self.identity)?;
+        let local_row = transaction
+            .query_row(
+                "SELECT version, updated_at, deleted, blob, tombstone_blob \
+                 FROM items WHERE id = ?1",
+                [incoming.id.to_string()],
+                LocalRow::from_row,
+            )
+            .optional()?;
+
+        let Some(local_row) = local_row else {
+            return match decoded_incoming {
+                IncomingDecoded::NewLive {
+                    state,
+                    was_normalized: false,
+                    heads_dropped,
+                }
+                | IncomingDecoded::NewTombstone {
+                    state,
+                    was_normalized: false,
+                    heads_dropped,
+                } => {
+                    let new_version = incoming
+                        .version
+                        .checked_add(1)
+                        .ok_or(StoreError::VersionOverflow)?;
+                    let updated_at = now().value().max(incoming.updated_at);
+                    reseal_merged_state(
+                        &transaction,
+                        &incoming.id,
+                        new_version,
+                        updated_at,
+                        &state,
+                        &self.recipients,
+                    )?;
+                    delete_meta(&transaction, &writer_meta_key(&incoming.id))?;
+                    delete_meta(&transaction, &restorable_meta_key(&incoming.id))?;
+                    transaction.commit()?;
+                    Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Resealed,
+                        version: Version(new_version),
+                        heads_dropped,
+                    })
+                }
+                IncomingDecoded::NewLive { heads_dropped, .. }
+                | IncomingDecoded::NewTombstone { heads_dropped, .. } => {
+                    store_incoming_verbatim(&transaction, incoming)?;
+                    delete_meta(&transaction, &restorable_meta_key(&incoming.id))?;
+                    transaction.commit()?;
+                    Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Stored,
+                        version: Version(incoming.version),
+                        heads_dropped,
+                    })
+                }
+                IncomingDecoded::LegacyLive { .. } | IncomingDecoded::LegacyTombstone => {
+                    store_incoming_verbatim(&transaction, incoming)?;
+                    delete_meta(&transaction, &restorable_meta_key(&incoming.id))?;
+                    transaction.commit()?;
+                    Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Stored,
+                        version: Version(incoming.version),
+                        heads_dropped: 0,
+                    })
+                }
+            };
+        };
+
+        let local_writer = read_meta(&transaction, &writer_meta_key(&incoming.id))?
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default();
+
+        // Incoming legacy tombstone (no sealed payload): store as is if newer (keeping local
+        // heads restorable on this device), ignore at or below local version, never re-seal.
+        if matches!(decoded_incoming, IncomingDecoded::LegacyTombstone) {
+            if incoming.version <= local_row.version {
+                return Ok(MergeApplyReport {
+                    outcome: MergeApplyOutcome::Unchanged,
+                    version: Version(local_row.version),
+                    heads_dropped: 0,
+                });
+            }
+            let mut restorable_heads =
+                load_restorable_heads(&transaction, &incoming.id, self.identity)?;
+            if !local_row.deleted {
+                let blob = local_row.blob.as_deref().ok_or(StoreError::Integrity)?;
+                let payload = codec::unseal_payload(&incoming.id, blob, self.identity)?;
+                let (local_state, _) =
+                    decode_local_live(&local_row, &local_writer, payload)?;
+                restorable_heads.extend(
+                    local_state
+                        .heads
+                        .into_iter()
+                        .filter(|head| head.content.is_some()),
+                );
+            }
+            let (normalized_restorable, heads_dropped) =
+                ItemState::normalize(restorable_heads, Vec::new())?;
+            if !normalized_restorable.heads.is_empty() {
+                let restorable = SealedRestorable {
+                    id: incoming.id.clone(),
+                    heads: normalized_restorable.heads,
+                };
+                let sealed = codec::seal_restorable(&restorable, &self.recipients)?;
+                write_meta(&transaction, &restorable_meta_key(&incoming.id), &sealed)?;
+            }
+            store_incoming_verbatim(&transaction, incoming)?;
+            transaction.commit()?;
+            return Ok(MergeApplyReport {
+                outcome: MergeApplyOutcome::Stored,
+                version: Version(incoming.version),
+                heads_dropped,
+            });
+        }
+
+        // Locally stored legacy tombstone (deleted = 1, tombstone_blob IS NULL):
+        // records at or below its version stay deleted (live content saved as restorable);
+        // never re-seal in answer to a legacy tombstone.
+        if local_row.deleted && local_row.tombstone_blob.is_none() {
+            if incoming.version <= local_row.version {
+                let incoming_live_heads = match decoded_incoming {
+                    IncomingDecoded::LegacyLive { content } => vec![legacy_head(
+                        content,
+                        incoming.version,
+                        incoming.updated_at,
+                        &incoming.writer_device_id,
+                    )?],
+                    IncomingDecoded::NewLive { state, .. } => state
+                        .heads
+                        .into_iter()
+                        .filter(|head| head.content.is_some())
+                        .collect(),
+                    IncomingDecoded::NewTombstone { .. } | IncomingDecoded::LegacyTombstone => {
+                        Vec::new()
+                    }
+                };
+                if incoming_live_heads.is_empty() {
+                    return Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Unchanged,
+                        version: Version(local_row.version),
+                        heads_dropped: 0,
+                    });
+                }
+                let existing_heads =
+                    load_restorable_heads(&transaction, &incoming.id, self.identity)?;
+                let (existing_norm, _) = ItemState::normalize(existing_heads, Vec::new())?;
+                let mut combined = existing_norm.heads.clone();
+                combined.extend(incoming_live_heads);
+                let (updated_norm, heads_dropped) = ItemState::normalize(combined, Vec::new())?;
+                if updated_norm.heads == existing_norm.heads {
+                    return Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Unchanged,
+                        version: Version(local_row.version),
+                        heads_dropped,
+                    });
+                }
+                let restorable = SealedRestorable {
+                    id: incoming.id.clone(),
+                    heads: updated_norm.heads,
+                };
+                let sealed = codec::seal_restorable(&restorable, &self.recipients)?;
+                write_meta(&transaction, &restorable_meta_key(&incoming.id), &sealed)?;
+                transaction.commit()?;
+                return Ok(MergeApplyReport {
+                    outcome: MergeApplyOutcome::Stored,
+                    version: Version(local_row.version),
+                    heads_dropped,
+                });
+            }
+            // Incoming version is strictly above the locally stored legacy tombstone.
+            delete_meta(&transaction, &restorable_meta_key(&incoming.id))?;
+            return match decoded_incoming {
+                IncomingDecoded::NewLive {
+                    state,
+                    was_normalized: false,
+                    heads_dropped,
+                }
+                | IncomingDecoded::NewTombstone {
+                    state,
+                    was_normalized: false,
+                    heads_dropped,
+                } => {
+                    let new_version = incoming
+                        .version
+                        .checked_add(1)
+                        .ok_or(StoreError::VersionOverflow)?;
+                    let updated_at = now()
+                        .value()
+                        .max(local_row.updated_at)
+                        .max(incoming.updated_at);
+                    reseal_merged_state(
+                        &transaction,
+                        &incoming.id,
+                        new_version,
+                        updated_at,
+                        &state,
+                        &self.recipients,
+                    )?;
+                    delete_meta(&transaction, &writer_meta_key(&incoming.id))?;
+                    transaction.commit()?;
+                    Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Resealed,
+                        version: Version(new_version),
+                        heads_dropped,
+                    })
+                }
+                IncomingDecoded::NewLive { heads_dropped, .. }
+                | IncomingDecoded::NewTombstone { heads_dropped, .. } => {
+                    store_incoming_verbatim(&transaction, incoming)?;
+                    transaction.commit()?;
+                    Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Stored,
+                        version: Version(incoming.version),
+                        heads_dropped,
+                    })
+                }
+                IncomingDecoded::LegacyLive { .. } | IncomingDecoded::LegacyTombstone => {
+                    store_incoming_verbatim(&transaction, incoming)?;
+                    transaction.commit()?;
+                    Ok(MergeApplyReport {
+                        outcome: MergeApplyOutcome::Stored,
+                        version: Version(incoming.version),
+                        heads_dropped: 0,
+                    })
+                }
+            };
+        }
+
+        // Normal MVR merge (local is live or a sealed tombstone; incoming is live or a sealed tombstone).
+        let (local_state, local_is_legacy) = if !local_row.deleted {
+            let blob = local_row.blob.as_deref().ok_or(StoreError::Integrity)?;
+            let payload = codec::unseal_payload(&incoming.id, blob, self.identity)?;
+            decode_local_live(&local_row, &local_writer, payload)?
+        } else {
+            let tombstone_blob = local_row
+                .tombstone_blob
+                .as_deref()
+                .ok_or(StoreError::Integrity)?;
+            let tombstone = codec::unseal_tombstone(&incoming.id, tombstone_blob, self.identity)?;
+            let (state, _) = ItemState::normalize(tombstone.heads, tombstone.ancestors)?;
+            (state, false)
+        };
+
+        let (merged_state, heads_dropped, equals_incoming) = match decoded_incoming {
+            IncomingDecoded::NewLive {
+                state: in_state,
+                was_normalized,
+                heads_dropped: in_dropped,
+            }
+            | IncomingDecoded::NewTombstone {
+                state: in_state,
+                was_normalized,
+                heads_dropped: in_dropped,
+            } => {
+                let (merged, merge_dropped) = local_state.merge(&in_state)?;
+                if merged.heads.is_empty() {
+                    return Err(StoreError::Integrity);
+                }
+                let equals_incoming = was_normalized && merged == in_state;
+                (
+                    merged,
+                    in_dropped.saturating_add(merge_dropped),
+                    equals_incoming,
+                )
+            }
+            IncomingDecoded::LegacyLive { content } => {
+                let incoming_hash = content.content_hash()?;
+                let mut matches_head = false;
+                for head in &local_state.heads {
+                    if let Some(head_content) = &head.content {
+                        if head_content.content_hash()? == incoming_hash {
+                            matches_head = true;
+                            break;
+                        }
+                    }
+                }
+                let matches_old_ancestor = !matches_head
+                    && local_state.ancestors.iter().any(|ancestor| {
+                        ancestor.content_hash == Some(incoming_hash)
+                            && incoming.version <= ancestor.superseded_at_version
+                    });
+                if matches_head || matches_old_ancestor {
+                    let equals_incoming = local_is_legacy && matches_head;
+                    (local_state.clone(), 0, equals_incoming)
+                } else {
+                    let head = legacy_head(
+                        content,
+                        incoming.version,
+                        incoming.updated_at,
+                        &incoming.writer_device_id,
+                    )?;
+                    let incoming_state = ItemState {
+                        heads: vec![head],
+                        ancestors: Vec::new(),
+                    };
+                    let (merged, merge_dropped) = local_state.merge(&incoming_state)?;
+                    if merged.heads.is_empty() {
+                        return Err(StoreError::Integrity);
+                    }
+                    (merged, merge_dropped, false)
+                }
+            }
+            IncomingDecoded::LegacyTombstone => unreachable!("handled above"),
+        };
+
+        let equals_local = merged_state == local_state;
+        if equals_local && local_row.version >= incoming.version {
+            return Ok(MergeApplyReport {
+                outcome: MergeApplyOutcome::Unchanged,
+                version: Version(local_row.version),
+                heads_dropped,
+            });
+        }
+        if equals_incoming && incoming.version > local_row.version {
+            store_incoming_verbatim(&transaction, incoming)?;
+            delete_meta(&transaction, &restorable_meta_key(&incoming.id))?;
+            transaction.commit()?;
+            return Ok(MergeApplyReport {
+                outcome: MergeApplyOutcome::Stored,
+                version: Version(incoming.version),
+                heads_dropped,
+            });
+        }
+
+        let new_version = local_row
+            .version
+            .max(incoming.version)
+            .checked_add(1)
+            .ok_or(StoreError::VersionOverflow)?;
+        let updated_at = now()
+            .value()
+            .max(local_row.updated_at)
+            .max(incoming.updated_at);
+        reseal_merged_state(
+            &transaction,
+            &incoming.id,
+            new_version,
+            updated_at,
+            &merged_state,
+            &self.recipients,
+        )?;
+        delete_meta(&transaction, &writer_meta_key(&incoming.id))?;
+        delete_meta(&transaction, &restorable_meta_key(&incoming.id))?;
+        transaction.commit()?;
+        Ok(MergeApplyReport {
+            outcome: MergeApplyOutcome::Resealed,
+            version: Version(new_version),
+            heads_dropped,
+        })
+    }
+
+    /// Legacy LWW encrypted-blob apply without decrypting the payload.
+    ///
+    /// Sync paths should use [`Self::merge_apply`] instead so concurrent versions,
+    /// causal tombstones, and rekey dominance are handled safely.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::SyncUnauthenticated`] when the writer or tombstone signature
+    /// fails verification or `record` was signed for a different item id, and SQLite errors.
     pub fn apply_sync_blob(&mut self, id: &ItemId, record: &SyncRecord) -> Result<(), StoreError> {
         if *id != record.id {
             return Err(StoreError::SyncUnauthenticated);
@@ -132,7 +612,7 @@ impl Store<'_> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        authorize_writer(&transaction, record)?;
+        authorize_writer(&transaction, self.identity, record)?;
         let current: Option<i64> = transaction
             .query_row(
                 "SELECT version FROM items WHERE id = ?1",
@@ -143,67 +623,265 @@ impl Store<'_> {
         if current.is_some_and(|current| current > record.version) {
             return Ok(());
         }
-        if record.deleted {
-            if transaction.execute(
-                "UPDATE items SET version = ?2, updated_at = ?3, deleted = 1, blob = NULL \
-                 WHERE id = ?1",
-                params![id.to_string(), record.version, record.updated_at],
-            )? == 0
-            {
-                transaction.execute(
-                    "INSERT INTO items (id, version, updated_at, deleted, blob) \
-                     VALUES (?1, ?2, ?3, 1, NULL)",
-                    params![id.to_string(), record.version, record.updated_at],
-                )?;
-            }
-        } else {
-            transaction.execute(
-                "INSERT INTO items (id, version, updated_at, deleted, blob) \
-                 VALUES (?1, ?2, ?3, 0, ?4) \
-                 ON CONFLICT(id) DO UPDATE SET version = excluded.version, \
-                 updated_at = excluded.updated_at, deleted = 0, blob = excluded.blob",
-                params![
-                    id.to_string(),
-                    record.version,
-                    record.updated_at,
-                    record.blob,
-                ],
-            )?;
-        }
-        write_meta(
-            &transaction,
-            &format!("{WRITER_KEY_PREFIX}{id}"),
-            record.writer_device_id.as_bytes(),
-        )?;
+        store_incoming_verbatim(&transaction, record)?;
         transaction.commit()?;
         Ok(())
     }
 }
 
-/// Authenticates a record: the writer must be an active enrolled device and the
-/// body must carry that device's signature.
-///
-/// Reads through the caller's transaction so the enrolled, unrevoked decision is the
-/// same snapshot the row write commits against. The id is checked first so an
-/// unparsable or unknown writer never reaches key parsing, and every failure surfaces
-/// as the same error so a peer cannot use the distinction as an oracle for which
-/// device ids exist.
-///
-/// # Errors
-/// Returns [`StoreError::SyncUnauthenticated`] for an unknown, revoked or unparsable
-/// writer, a key that cannot be decoded, or a bad signature.
-fn authorize_writer(connection: &Connection, record: &SyncRecord) -> Result<(), StoreError> {
+enum IncomingDecoded {
+    NewLive {
+        state: ItemState,
+        was_normalized: bool,
+        heads_dropped: usize,
+    },
+    LegacyLive {
+        content: ItemContent,
+    },
+    NewTombstone {
+        state: ItemState,
+        was_normalized: bool,
+        heads_dropped: usize,
+    },
+    LegacyTombstone,
+}
+
+struct LocalRow {
+    version: i64,
+    updated_at: i64,
+    deleted: bool,
+    blob: Option<Vec<u8>>,
+    tombstone_blob: Option<Vec<u8>>,
+}
+
+impl LocalRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            version: row.get(0)?,
+            updated_at: row.get(1)?,
+            deleted: row.get(2)?,
+            blob: row.get(3)?,
+            tombstone_blob: row.get(4)?,
+        })
+    }
+}
+
+fn decode_incoming(
+    incoming: &SyncRecord,
+    identity: &Identity,
+) -> Result<IncomingDecoded, StoreError> {
+    if incoming.deleted {
+        if !incoming.blob.is_empty() {
+            return Err(StoreError::Integrity);
+        }
+        let Some(tombstone_blob) = incoming.tombstone_blob.as_deref() else {
+            return Ok(IncomingDecoded::LegacyTombstone);
+        };
+        let tombstone = codec::unseal_tombstone(&incoming.id, tombstone_blob, identity)?;
+        let raw_state = ItemState {
+            heads: tombstone.heads.clone(),
+            ancestors: tombstone.ancestors.clone(),
+        };
+        let (state, heads_dropped) = ItemState::normalize(tombstone.heads, tombstone.ancestors)?;
+        if state.heads.is_empty() || state.is_live() {
+            return Err(StoreError::Integrity);
+        }
+        let was_normalized = raw_state == state;
+        return Ok(IncomingDecoded::NewTombstone {
+            state,
+            was_normalized,
+            heads_dropped,
+        });
+    }
+    if incoming.blob.is_empty() {
+        return Err(StoreError::Integrity);
+    }
+    let payload = codec::unseal_payload(&incoming.id, &incoming.blob, identity)?;
+    match payload.heads {
+        Some(heads) => {
+            let raw_state = ItemState {
+                heads: heads.clone(),
+                ancestors: payload.ancestors.clone(),
+            };
+            let (state, heads_dropped) = ItemState::normalize(heads, payload.ancestors)?;
+            if !state.is_live() {
+                return Err(StoreError::Integrity);
+            }
+            let was_normalized = raw_state == state;
+            Ok(IncomingDecoded::NewLive {
+                state,
+                was_normalized,
+                heads_dropped,
+            })
+        }
+        None => Ok(IncomingDecoded::LegacyLive {
+            content: payload.flat_content(),
+        }),
+    }
+}
+
+fn decode_local_live(
+    local_row: &LocalRow,
+    local_writer: &str,
+    payload: SealedPayload,
+) -> Result<(ItemState, bool), StoreError> {
+    match payload.heads {
+        Some(heads) => {
+            let (state, _) = ItemState::normalize(heads, payload.ancestors)?;
+            if !state.is_live() {
+                return Err(StoreError::Integrity);
+            }
+            Ok((state, false))
+        }
+        None => {
+            let head = legacy_head(
+                payload.flat_content(),
+                local_row.version,
+                local_row.updated_at,
+                local_writer,
+            )?;
+            Ok((
+                ItemState {
+                    heads: vec![head],
+                    ancestors: Vec::new(),
+                },
+                true,
+            ))
+        }
+    }
+}
+
+fn load_restorable_heads(
+    connection: &Connection,
+    id: &ItemId,
+    identity: &Identity,
+) -> Result<Vec<crate::store::mvr::ItemHead>, StoreError> {
+    match read_meta(connection, &restorable_meta_key(id))? {
+        Some(bytes) => Ok(codec::unseal_restorable(id, &bytes, identity)?.heads),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn store_incoming_verbatim(connection: &Connection, record: &SyncRecord) -> Result<(), StoreError> {
+    if record.deleted {
+        if connection.execute(
+            "UPDATE items SET version = ?2, updated_at = ?3, deleted = 1, blob = NULL, \
+             tombstone_blob = ?4 WHERE id = ?1",
+            params![
+                record.id.to_string(),
+                record.version,
+                record.updated_at,
+                record.tombstone_blob,
+            ],
+        )? == 0
+        {
+            connection.execute(
+                "INSERT INTO items (id, version, updated_at, deleted, blob, tombstone_blob) \
+                 VALUES (?1, ?2, ?3, 1, NULL, ?4)",
+                params![
+                    record.id.to_string(),
+                    record.version,
+                    record.updated_at,
+                    record.tombstone_blob,
+                ],
+            )?;
+        }
+    } else {
+        connection.execute(
+            "INSERT INTO items (id, version, updated_at, deleted, blob, tombstone_blob) \
+             VALUES (?1, ?2, ?3, 0, ?4, NULL) \
+             ON CONFLICT(id) DO UPDATE SET version = excluded.version, \
+             updated_at = excluded.updated_at, deleted = 0, blob = excluded.blob, \
+             tombstone_blob = NULL",
+            params![
+                record.id.to_string(),
+                record.version,
+                record.updated_at,
+                record.blob,
+            ],
+        )?;
+    }
+    write_meta(
+        connection,
+        &writer_meta_key(&record.id),
+        record.writer_device_id.as_bytes(),
+    )?;
+    Ok(())
+}
+
+fn reseal_merged_state(
+    connection: &Connection,
+    id: &ItemId,
+    version: i64,
+    updated_at: i64,
+    state: &ItemState,
+    recipients: &[age::x25519::Recipient],
+) -> Result<(), StoreError> {
+    if state.is_live() {
+        let payload = SealedPayload::from_live_state(id, state)?;
+        let blob = codec::seal_payload(&payload, recipients)?;
+        connection.execute(
+            "INSERT INTO items (id, version, updated_at, deleted, blob, tombstone_blob) \
+             VALUES (?1, ?2, ?3, 0, ?4, NULL) \
+             ON CONFLICT(id) DO UPDATE SET version = excluded.version, \
+             updated_at = excluded.updated_at, deleted = 0, blob = excluded.blob, \
+             tombstone_blob = NULL",
+            params![id.to_string(), version, updated_at, blob],
+        )?;
+    } else {
+        let tombstone = SealedTombstone::from_state(id, state);
+        let tombstone_blob = codec::seal_tombstone(&tombstone, recipients)?;
+        connection.execute(
+            "INSERT INTO items (id, version, updated_at, deleted, blob, tombstone_blob) \
+             VALUES (?1, ?2, ?3, 1, NULL, ?4) \
+             ON CONFLICT(id) DO UPDATE SET version = excluded.version, \
+             updated_at = excluded.updated_at, deleted = 1, blob = NULL, \
+             tombstone_blob = excluded.tombstone_blob",
+            params![id.to_string(), version, updated_at, tombstone_blob],
+        )?;
+    }
+    Ok(())
+}
+
+/// Authenticates a record: the writer must be an active enrolled device (or this store's own
+/// identity when not revoked), the body must carry that device's signature over
+/// [`SyncRecord::preimage`], and any attached `tombstone_blob` must carry that same device's
+/// signature over [`SyncRecord::tombstone_preimage`].
+fn authorize_writer(
+    connection: &Connection,
+    local_identity: &Identity,
+    record: &SyncRecord,
+) -> Result<(), StoreError> {
     let device_id = record
         .writer_device_id
         .parse::<crate::identity::DeviceId>()
         .map_err(|_| StoreError::SyncUnauthenticated)?;
-    let device = read_device(connection, device_id)?
-        .filter(|row| row.revoked_at.is_none())
-        .ok_or(StoreError::SyncUnauthenticated)?;
-    let key = VerifyingKey::from_bytes(&device.ed25519_pub)
-        .map_err(|_| StoreError::SyncUnauthenticated)?;
+    let key = match read_device(connection, device_id)? {
+        Some(row) if row.revoked_at.is_none() => VerifyingKey::from_bytes(&row.ed25519_pub)
+            .map_err(|_| StoreError::SyncUnauthenticated)?,
+        Some(_) => return Err(StoreError::SyncUnauthenticated),
+        None if device_id == local_identity.device_id() => local_identity.verifying_key(),
+        None => return Err(StoreError::SyncUnauthenticated),
+    };
     let signature =
         Signature::from_slice(&record.signature).map_err(|_| StoreError::SyncUnauthenticated)?;
     key.verify_strict(&record.preimage(), &signature)
-        .map_err(|_| StoreError::SyncUnauthenticated)
+        .map_err(|_| StoreError::SyncUnauthenticated)?;
+
+    match (&record.tombstone_blob, &record.tombstone_signature) {
+        (None, None) => Ok(()),
+        (Some(_), Some(sig_bytes)) => {
+            if !record.deleted {
+                return Err(StoreError::SyncUnauthenticated);
+            }
+            let tombstone_sig =
+                Signature::from_slice(sig_bytes).map_err(|_| StoreError::SyncUnauthenticated)?;
+            let preimage = record
+                .tombstone_preimage()
+                .ok_or(StoreError::SyncUnauthenticated)?;
+            key.verify_strict(&preimage, &tombstone_sig)
+                .map_err(|_| StoreError::SyncUnauthenticated)
+        }
+        (Some(_), None) | (None, Some(_)) => Err(StoreError::SyncUnauthenticated),
+    }
 }

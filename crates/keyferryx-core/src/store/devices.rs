@@ -130,6 +130,24 @@ pub(super) fn write_meta(
     Ok(())
 }
 
+/// Reads one metadata row through any connection, including an open transaction.
+pub(super) fn read_meta(
+    connection: &Connection,
+    key: &str,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    Ok(connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+/// Deletes one metadata row through any connection, including an open transaction.
+pub(super) fn delete_meta(connection: &Connection, key: &str) -> Result<(), StoreError> {
+    connection.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+    Ok(())
+}
+
 /// Reads one device row through any connection, including an open transaction, so
 /// a caller can decide on the same snapshot it is about to write.
 pub(super) fn read_device(

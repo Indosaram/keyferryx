@@ -24,6 +24,7 @@ pub enum PresenceMethod {
     WindowsHello,
     Polkit,
     Scripted,
+    RemoteAttested,
 }
 
 /// Presence never falls back to trusting the caller or a terminal response.

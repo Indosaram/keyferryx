@@ -32,6 +32,8 @@ fn record(id: &ItemId, version: i64, blob: Vec<u8>, deleted: bool) -> SyncRecord
         blob,
         writer_device_id: String::new(),
         signature: Vec::new(),
+        tombstone_blob: None,
+        tombstone_signature: None,
     }
 }
 

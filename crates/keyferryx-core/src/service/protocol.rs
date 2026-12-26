@@ -241,3 +241,87 @@ pub enum ApprovalOutcome {
         timeout: bool,
     },
 }
+
+const APPROVAL_REQUEST_DIGEST_DOMAIN: &[u8] = b"keyferryx-approval-request-digest-v1\0";
+const APPROVAL_ATTESTATION_DOMAIN: &[u8] = b"keyferryx-approval-attestation-v1\0";
+
+/// Computes the canonical SHA-256 digest of a pending [`ApprovalInfo`].
+///
+/// Both the remote approving device and [`crate::service::Broker::owner_decide_attested`]
+/// compute this digest so the approval binds every field of the pending request.
+#[must_use]
+pub fn approval_request_digest(info: &ApprovalInfo) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+
+    let encoded = serde_json::to_vec(info).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(APPROVAL_REQUEST_DIGEST_DOMAIN);
+    hasher.update(&encoded);
+    let digest = hasher.finalize();
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Signed approval attestation produced by an enrolled remote device after local OS presence.
+///
+/// Binds `approval_id`, `request_digest`, `interpreter_approved`, `ttl`, and `signer_device_id`
+/// under the remote device's Ed25519 key. Valid solely for approving a pending request via
+/// [`crate::service::Broker::owner_decide_attested`].
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteAttestation {
+    pub approval_id: Uuid,
+    #[serde(with = "crate::store::b64_32")]
+    pub request_digest: [u8; 32],
+    pub interpreter_approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<i64>,
+    pub signer_device_id: String,
+    #[serde(with = "crate::store::b64_vec")]
+    pub signature: Vec<u8>,
+}
+
+impl RemoteAttestation {
+    /// Canonical domain-separated bytes signed by `signer_device_id`.
+    #[must_use]
+    pub fn preimage(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(
+            APPROVAL_ATTESTATION_DOMAIN.len() + 16 + 32 + 1 + 9 + self.signer_device_id.len(),
+        );
+        bytes.extend_from_slice(APPROVAL_ATTESTATION_DOMAIN);
+        bytes.extend_from_slice(self.approval_id.as_bytes());
+        bytes.extend_from_slice(&self.request_digest);
+        bytes.push(u8::from(self.interpreter_approved));
+        match self.ttl {
+            None => bytes.push(0),
+            Some(seconds) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&seconds.to_be_bytes());
+            }
+        }
+        bytes.extend_from_slice(self.signer_device_id.as_bytes());
+        bytes
+    }
+
+    /// Creates and signs an approval attestation using `signer`'s Ed25519 device key.
+    #[must_use]
+    pub fn sign(
+        signer: &crate::identity::Identity,
+        approval_id: Uuid,
+        request_digest: [u8; 32],
+        interpreter_approved: bool,
+        ttl: Option<i64>,
+    ) -> Self {
+        let mut attestation = Self {
+            approval_id,
+            request_digest,
+            interpreter_approved,
+            ttl,
+            signer_device_id: signer.device_id().to_string(),
+            signature: Vec::new(),
+        };
+        attestation.signature = signer.sign(&attestation.preimage()).to_bytes().to_vec();
+        attestation
+    }
+}

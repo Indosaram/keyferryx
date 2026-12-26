@@ -68,6 +68,12 @@ fn parser_rejects_foreign_or_ambiguous_output() {
             "child",
             Some(0),
         ),
+        (
+            "{\"nonce\":\"child\",\"result\":\"ok\",\"method\":\"remote_attested\",\"detail\":null}\n"
+                .into(),
+            "child",
+            Some(0),
+        ),
     ];
     for (line, nonce, exit) in cases {
         // When

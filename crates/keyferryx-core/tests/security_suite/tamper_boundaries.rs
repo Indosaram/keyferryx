@@ -496,6 +496,8 @@ fn sync_tombstone_from_unknown_device_is_refused() {
         blob: Vec::new(),
         writer_device_id: "relay-attacker".to_owned(),
         signature: Vec::new(),
+        tombstone_blob: None,
+        tombstone_signature: None,
     };
     let error = store
         .apply_sync_blob(&id, &forged)
@@ -531,6 +533,8 @@ fn sync_tombstone_from_revoked_device_is_refused_and_active_device_applies() {
             blob: Vec::new(),
             writer_device_id: String::new(),
             signature: Vec::new(),
+            tombstone_blob: None,
+            tombstone_signature: None,
         };
         record.seal(writer);
         record

@@ -16,7 +16,9 @@ use keyferryx_core::presence::PresenceError;
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 #[cfg(unix)]
 use keyferryx_core::service::owner::{ItemInput, RevokeTarget};
-use keyferryx_core::service::{Broker, BrokerConfig, BrokerError, Envelope};
+#[cfg(unix)]
+use keyferryx_core::service::BrokerError;
+use keyferryx_core::service::{Broker, BrokerConfig, Envelope};
 #[cfg(target_os = "linux")]
 use keyferryx_core::store::Store;
 #[cfg(unix)]

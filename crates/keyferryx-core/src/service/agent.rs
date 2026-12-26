@@ -501,10 +501,7 @@ pub(super) async fn browser_fill(
         broker.resolve_secret(item.clone()).await?
     };
     let title = item.title.clone();
-    let username = item
-        .username
-        .as_ref()
-        .map(|value| value.expose_secret().to_owned());
+    let username = item.login_name().map(str::to_owned);
     let outcome = handler
         .execute_fill(super::broker::BrowserFillRequest {
             principal: identity.clone(),

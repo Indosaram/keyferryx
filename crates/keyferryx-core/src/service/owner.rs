@@ -625,8 +625,8 @@ impl Broker {
                 let id = summary.id;
                 let item = store.get(&id)?.item;
                 Ok((
-                    item.title,
-                    item.username.map(|value| value.expose_secret().to_owned()),
+                    item.title.clone(),
+                    item.login_name().map(str::to_owned),
                     item.origin,
                 ))
             })
@@ -634,11 +634,7 @@ impl Broker {
         for record in records {
             let identity = (
                 record.item.title.clone(),
-                record
-                    .item
-                    .username
-                    .as_ref()
-                    .map(|value| value.expose_secret().to_owned()),
+                record.item.login_name().map(str::to_owned),
                 record.item.origin.clone(),
             );
             if seen.contains(&identity) {

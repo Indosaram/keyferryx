@@ -403,10 +403,7 @@ impl Broker {
             lease_id: grant.lease_id,
             item_id: item.id.clone(),
             title: item.title.clone(),
-            username: item
-                .username
-                .as_ref()
-                .map(|value| value.expose_secret().to_owned()),
+            username: item.login_name().map(str::to_owned),
             origin: fill.origin,
             secret: self.resolve_secret(item).await?,
         })

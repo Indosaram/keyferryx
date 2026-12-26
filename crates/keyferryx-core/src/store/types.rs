@@ -128,6 +128,17 @@ pub struct Item {
     /// Optional TOTP seed.
     pub totp: Option<SecretString>,
 }
+impl Item {
+    /// The login name. Items added or edited by the owner keep it in `fields`, imported ones in
+    /// `username`; an edit wins.
+    #[must_use]
+    pub fn login_name(&self) -> Option<&str> {
+        self.fields
+            .get("username")
+            .or(self.username.as_ref())
+            .map(SecretString::expose_secret)
+    }
+}
 impl fmt::Debug for Item {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Item")

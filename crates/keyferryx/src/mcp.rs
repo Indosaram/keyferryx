@@ -12,19 +12,23 @@ use keyferryx_core::service::{Envelope, Reply};
 use keyferryx_core::store::default_home;
 use rmcp::{
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, ContentBlock},
+    model::{CallToolResult, ContentBlock, ProgressNotificationParam},
+    service::RequestContext,
     tool, tool_router,
     transport::IntoTransport,
-    ServiceExt,
+    RoleServer, ServiceExt,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// Timeout for one broker request. It exceeds the approval window (120 s) plus the longest use
-/// that follows it (a 60 s program run) and the trip to a holder on another machine, so the client
-/// never gives up on work that is still going to happen.
-pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(240);
+/// Timeout for one broker request. It exceeds the budget of a request to a holder on
+/// another machine (280 s: approval, password manager read, HTTP and transport) plus the 60 s
+/// program run that may follow it, so the client never gives up on work that still happens.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(350);
+
+/// How often a waiting tool call reports progress. MCP clients commonly give up after 60 s.
+const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Agent-surface transport used by the MCP server.
 ///
@@ -333,6 +337,38 @@ impl KeyferryxMcp {
         Ok(reply)
     }
 
+    /// Sends a request the owner may have to approve. While it waits, a caller that asked for
+    /// progress keeps hearing from the server, so its own tool timeout does not end the wait.
+    async fn wait_for_owner(
+        &self,
+        context: &RequestContext<RoleServer>,
+        method: &str,
+        params: Value,
+    ) -> Result<Reply, ToolFailure> {
+        let request = Self::request(self.client.as_ref(), method, params);
+        let Some(token) = context.meta.get_progress_token() else {
+            return request.await;
+        };
+        let report = async {
+            let mut tick = tokio::time::interval(PROGRESS_INTERVAL);
+            let mut progress = 0.0;
+            loop {
+                tick.tick().await;
+                progress += 1.0;
+                let update = ProgressNotificationParam::new(token.clone(), progress)
+                    .with_message("Waiting for the vault");
+                if context.peer.notify_progress(update).await.is_err() {
+                    // The caller is gone. The request itself still runs to its end.
+                    std::future::pending::<()>().await;
+                }
+            }
+        };
+        tokio::select! {
+            reply = request => reply,
+            () = report => unreachable!("progress reports never end"),
+        }
+    }
+
     fn result(reply: Reply) -> CallToolResult {
         match reply.error {
             Some(error) => CallToolResult::error(vec![ContentBlock::text(format!(
@@ -359,6 +395,7 @@ impl KeyferryxMcp {
     async fn request_access(
         &self,
         Parameters(request): Parameters<AccessRequest>,
+        context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         let purpose = match request.purpose.as_str() {
             "browser_fill" => json!({ "kind": "browser_fill", "origin": request.reason }),
@@ -378,7 +415,7 @@ impl KeyferryxMcp {
             "purpose": purpose,
             "reason": request.reason,
         });
-        match Self::request(self.client.as_ref(), "request_lease", params).await {
+        match self.wait_for_owner(&context, "request_lease", params).await {
             Ok(reply) => Self::result(reply),
             Err(error) => error.result(),
         }
@@ -388,6 +425,7 @@ impl KeyferryxMcp {
     async fn exec_with_secret(
         &self,
         Parameters(request): Parameters<ExecRequest>,
+        context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         let Some(lease_token) = request.lease_token else {
             let params = json!({
@@ -398,7 +436,7 @@ impl KeyferryxMcp {
                 "cwd": request.cwd,
                 "reason": request.reason,
             });
-            return match Self::request(self.client.as_ref(), "use.run", params).await {
+            return match self.wait_for_owner(&context, "use.run", params).await {
                 Ok(reply) => Self::result(reply),
                 Err(error) => error.result(),
             };
@@ -412,14 +450,18 @@ impl KeyferryxMcp {
             "params": request.params,
             "cwd": request.cwd,
         });
-        match Self::request(self.client.as_ref(), "exec", params).await {
+        match self.wait_for_owner(&context, "exec", params).await {
             Ok(reply) => Self::result(reply),
             Err(error) => error.result(),
         }
     }
 
     #[tool(description = "Sends a brokered HTTP request and never returns secret values.")]
-    async fn http_request(&self, Parameters(request): Parameters<HttpRequest>) -> CallToolResult {
+    async fn http_request(
+        &self,
+        Parameters(request): Parameters<HttpRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let Some(lease_token) = request.lease_token else {
             let params = json!({
                 "item": request.item,
@@ -429,7 +471,7 @@ impl KeyferryxMcp {
                 "body": request.body,
                 "reason": request.reason,
             });
-            return match Self::request(self.client.as_ref(), "use.http", params).await {
+            return match self.wait_for_owner(&context, "use.http", params).await {
                 Ok(reply) => Self::result(reply),
                 Err(error) => error.result(),
             };
@@ -442,7 +484,7 @@ impl KeyferryxMcp {
             "headers": request.headers,
             "body": request.body,
         });
-        match Self::request(self.client.as_ref(), "http_request", params).await {
+        match self.wait_for_owner(&context, "http_request", params).await {
             Ok(reply) => Self::result(reply),
             Err(error) => error.result(),
         }
@@ -454,6 +496,7 @@ impl KeyferryxMcp {
     async fn need_secret(
         &self,
         Parameters(request): Parameters<NeedSecretRequest>,
+        context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         let params = json!({
             "title": request.title,
@@ -464,7 +507,7 @@ impl KeyferryxMcp {
             "prefix": request.prefix,
             "origin": request.origin,
         });
-        match Self::request(self.client.as_ref(), "need", params).await {
+        match self.wait_for_owner(&context, "need", params).await {
             Ok(reply) => Self::result(reply),
             Err(error) => error.result(),
         }
@@ -508,6 +551,7 @@ impl KeyferryxMcp {
     async fn browser_fill_login(
         &self,
         Parameters(request): Parameters<BrowserFillRequest>,
+        context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         let hello = match Self::request(self.client.as_ref(), "hello", json!({})).await {
             Ok(reply) => reply,
@@ -523,7 +567,7 @@ impl KeyferryxMcp {
             "tab": request.tab,
             "reason": "agent browser fill",
         });
-        match Self::request(self.client.as_ref(), "browser_fill", params).await {
+        match self.wait_for_owner(&context, "browser_fill", params).await {
             Ok(reply) => Self::result(reply),
             Err(error) => error.result(),
         }

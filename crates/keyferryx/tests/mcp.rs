@@ -320,6 +320,14 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
     Ok(())
 }
 
+async fn next_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Value {
+    let mut line = String::new();
+    timeout(read_frame(reader, &mut line))
+        .await
+        .expect("read frame");
+    serde_json::from_str(&line).expect("JSON-RPC frame")
+}
+
 async fn connect(
     client: Arc<dyn McpAgentClient>,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ClientConfig> {
@@ -339,6 +347,60 @@ async fn connect(
     )
     .await
     .expect("client initialize")
+}
+
+#[tokio::test]
+async fn a_call_waiting_for_the_owner_reports_progress() {
+    // Given: an owner who has not answered yet.
+    struct Undecided(Arc<tokio::sync::Notify>);
+    impl McpAgentClient for Undecided {
+        fn call(
+            &self,
+            request: Envelope,
+        ) -> Pin<Box<dyn Future<Output = Result<Reply, io::Error>> + Send + '_>> {
+            Box::pin(async move {
+                self.0.notified().await;
+                Ok(Reply {
+                    id: request.id,
+                    result: Some(json!({ "status": 200 })),
+                    error: None,
+                })
+            })
+        }
+    }
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let (server_io, client_io) = duplex(64 * 1024);
+    let server = serve_agent_client(Arc::new(Undecided(Arc::clone(&answer))), server_io);
+    let server = tokio::spawn(server);
+    let (reader, mut writer) = tokio::io::split(client_io);
+    let mut reader = BufReader::new(reader);
+
+    // When: a caller that asked for progress sends a request.
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"}}});
+    let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "http_request", "_meta": {"progressToken": "wait"},
+        "arguments": {"item": "API", "method": "GET", "url": "https://api.example.com/"}}});
+    writer
+        .write_all(format!("{hello}\n").as_bytes())
+        .await
+        .expect("initialize");
+    assert_eq!(next_frame(&mut reader).await["id"], 1);
+    writer
+        .write_all(format!("{ready}\n{call}\n").as_bytes())
+        .await
+        .expect("call");
+
+    // Then: it hears from the server before the owner answers, and gets the answer after.
+    let waiting = next_frame(&mut reader).await;
+    assert_eq!(waiting["method"], "notifications/progress");
+    assert_eq!(waiting["params"]["progressToken"], "wait");
+    answer.notify_one();
+    let answered = next_frame(&mut reader).await;
+    assert_eq!(answered["id"], 2, "{answered}");
+    drop(server);
 }
 
 #[tokio::test]

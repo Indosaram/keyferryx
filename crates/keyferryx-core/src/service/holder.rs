@@ -71,7 +71,8 @@ pub(super) async fn forward(
 /// # Errors
 /// Returns a bad request when a part could be confused with another principal.
 pub fn machine_principal(machine_id: &str, claimed: &str) -> Result<Principal, BrokerError> {
-    let printable = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_graphic());
+    let printable =
+        |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_graphic());
     if !printable(machine_id)
         || machine_id.contains(['/', ':', '*'])
         || !printable(claimed)

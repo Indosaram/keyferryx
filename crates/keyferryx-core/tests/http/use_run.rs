@@ -7,7 +7,9 @@ use super::shared::{Harness, SECRET};
 use keyferryx_core::lease::hash_executable;
 use keyferryx_core::service::exec::{run_sealed, ExecError};
 use keyferryx_core::service::holder::machine_principal;
+use keyferryx_core::service::protocol::ApprovalInfo;
 use keyferryx_core::service::use_layer::RemoteRun;
+use keyferryx_core::service::Broker;
 use serde_json::json;
 
 const ITEM: &str = "33333333-3333-4333-8333-333333333333";
@@ -15,6 +17,16 @@ const ENV: &str = "API_KEY";
 
 fn printenv() -> PathBuf {
     std::fs::canonicalize("/usr/bin/printenv").expect("printenv")
+}
+
+async fn next_approval(broker: &Arc<Broker>) -> ApprovalInfo {
+    let mut changes = broker.subscribe_approvals();
+    loop {
+        if let Some(info) = broker.owner_approvals_list().expect("approvals").pop() {
+            return info;
+        }
+        changes.changed().await.expect("broker is running");
+    }
 }
 
 #[tokio::test]
@@ -33,12 +45,19 @@ async fn a_program_gets_the_value_and_its_output_comes_back_redacted() {
 async fn a_shell_needs_its_own_approval() {
     let mut harness = Harness::new();
     harness.item(ITEM);
+    let broker = Arc::clone(&harness.broker);
     let run = json!({ "item": ITEM, "program": "/bin/sh", "args": ["-c", "true"], "env": ENV });
-    // The harness approves without the separate interpreter confirmation.
-    harness
-        .approved("use.run", run)
-        .await
-        .expect_err("a shell was run on a plain approval");
+    let owner = async {
+        let id = next_approval(&broker).await.id;
+        assert!(broker.owner_decide(id, true, None, false).await.is_err());
+        assert_eq!(broker.pending_approvals().expect("pending"), 1);
+        broker
+            .owner_decide(id, true, None, true)
+            .await
+            .expect("approve the interpreter");
+    };
+    let (reply, ()) = tokio::join!(harness.dispatch("use.run", run), owner);
+    assert_eq!(reply.expect("use.run")["exit_code"], json!(0));
     harness.shutdown().await;
 }
 
@@ -47,7 +66,6 @@ async fn another_machine_runs_exactly_the_program_the_owner_approved() {
     let harness = Harness::new();
     harness.item(ITEM);
     let broker = Arc::clone(&harness.broker);
-    let mut changes = broker.subscribe_approvals();
     let program = printenv();
     let run = RemoteRun {
         item: ITEM.to_owned(),
@@ -62,12 +80,7 @@ async fn another_machine_runs_exactly_the_program_the_owner_approved() {
         let principal = machine_principal("linux-1", "ferryx-supervisor:bot:run").expect("name");
         async move { broker.host_remote_run(&principal, run).await }
     });
-    let approval = loop {
-        if let Some(info) = broker.owner_approvals_list().expect("approvals").pop() {
-            break info;
-        }
-        changes.changed().await.expect("broker is running");
-    };
+    let approval = next_approval(&broker).await;
     assert_eq!(
         approval.principal,
         "machine:linux-1/ferryx-supervisor:bot:run"

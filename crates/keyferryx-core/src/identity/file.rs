@@ -23,9 +23,28 @@ impl FileStore {
         eprintln!(
             "WARNING: file identity fallback stores device keys without OS keystore protection"
         );
-        Ok(Self {
+        Ok(Self::at(home))
+    }
+
+    /// Opens the file store for a machine that uses the vault of another one (see
+    /// `service::holder`). Its key signs only its own agents' capabilities and audit entries, so
+    /// it needs no opt-in. The host must keep items and device sync away from such a broker.
+    ///
+    /// # Errors
+    /// Refuses platforms other than Linux, and a home whose vault was made with another store.
+    pub fn for_holder_client(home: &std::path::Path) -> Result<Self, IdentityError> {
+        let store = Self::at(home);
+        let foreign_vault = home.join("vault.db").exists() && !store.path.exists();
+        if !cfg!(target_os = "linux") || foreign_vault {
+            return Err(IdentityError::FileFallbackDisabled);
+        }
+        Ok(store)
+    }
+
+    fn at(home: &std::path::Path) -> Self {
+        Self {
             path: home.join("identity.age"),
-        })
+        }
     }
 }
 impl IdentityStore for FileStore {

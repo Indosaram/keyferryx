@@ -148,3 +148,18 @@ fn load_rejects_identity_when_serialized_secret_is_malformed() {
     // Then
     assert!(matches!(result, Err(IdentityError::InvalidSecret)));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_holder_client_store_never_replaces_a_vault_made_with_another_store() {
+    let home = tempfile::tempdir().unwrap();
+    let store = FileStore::for_holder_client(home.path()).unwrap();
+    load_for_broker(&store, DeviceId::new()).unwrap();
+    std::fs::write(home.path().join("vault.db"), b"").unwrap();
+    assert!(FileStore::for_holder_client(home.path()).is_ok());
+    std::fs::remove_file(home.path().join("identity.age")).unwrap();
+    assert!(matches!(
+        FileStore::for_holder_client(home.path()),
+        Err(IdentityError::FileFallbackDisabled)
+    ));
+}

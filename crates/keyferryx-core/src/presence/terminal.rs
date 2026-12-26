@@ -1,6 +1,7 @@
 //! Answers a broker's polkit prompt in the owner's terminal, for a machine without a desktop.
 
-use std::io::{IsTerminal as _, Read as _};
+use std::fs::File;
+use std::io::Read as _;
 use std::process::{Child, Command, Stdio};
 
 use nix::sys::termios::{tcgetattr, tcsetattr, SetArg, Termios};
@@ -12,7 +13,8 @@ use nix::sys::termios::{tcgetattr, tcsetattr, SetArg, Termios};
 #[derive(Debug)]
 pub struct TerminalPrompt {
     agent: Child,
-    terminal: Option<Termios>,
+    terminal: File,
+    modes: Option<Termios>,
 }
 
 impl TerminalPrompt {
@@ -22,15 +24,15 @@ impl TerminalPrompt {
     /// Blocks until the agent is registered, so the owner request must follow this call.
     #[must_use]
     pub fn for_broker(pid: u32) -> Option<Self> {
-        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-            return None;
-        }
-        let terminal = tcgetattr(std::io::stdin()).ok();
-        // pkttyagent talks to /dev/tty, so its stdout is free to report the registration.
+        // pkttyagent talks to /dev/tty, so stdin may carry a secret and stdout can report the
+        // registration.
+        let terminal = File::options().read(true).write(true).open("/dev/tty");
+        let terminal = terminal.ok()?;
+        let modes = tcgetattr(&terminal).ok();
         let mut agent = Command::new("pkttyagent")
             .args(["--process", &pid.to_string(), "--fallback"])
             .args(["--notify-fd", "1"])
-            .stdin(Stdio::inherit())
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -39,7 +41,11 @@ impl TerminalPrompt {
         if let Some(mut registered) = agent.stdout.take() {
             let _ = registered.read_to_end(&mut Vec::new());
         }
-        Some(Self { agent, terminal })
+        Some(Self {
+            agent,
+            terminal,
+            modes,
+        })
     }
 }
 
@@ -48,8 +54,8 @@ impl Drop for TerminalPrompt {
         let _ = self.agent.kill();
         let _ = self.agent.wait();
         // An agent stopped during a password entry leaves echo off.
-        if let Some(terminal) = &self.terminal {
-            let _ = tcsetattr(std::io::stdin(), SetArg::TCSANOW, terminal);
+        if let Some(modes) = &self.modes {
+            let _ = tcsetattr(&self.terminal, SetArg::TCSANOW, modes);
         }
     }
 }

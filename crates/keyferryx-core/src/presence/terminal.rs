@@ -9,7 +9,7 @@ use nix::sys::termios::{tcgetattr, tcsetattr, SetArg, Termios};
 /// A `pkttyagent` that asks for the login password in this terminal while the broker waits for
 /// presence. polkit checks the password; neither the caller nor the broker sees it.
 ///
-/// A desktop's own polkit agent keeps precedence. Dropping this ends the agent.
+/// In a desktop session the desktop's own polkit agent keeps precedence. Dropping this ends the agent.
 #[derive(Debug)]
 pub struct TerminalPrompt {
     agent: Child,
@@ -29,9 +29,14 @@ impl TerminalPrompt {
         let terminal = File::options().read(true).write(true).open("/dev/tty");
         let terminal = terminal.ok()?;
         let modes = tcgetattr(&terminal).ok();
-        let mut agent = Command::new("pkttyagent")
-            .args(["--process", &pid.to_string(), "--fallback"])
-            .args(["--notify-fd", "1"])
+        let mut command = Command::new("pkttyagent");
+        command.args(["--process", &pid.to_string(), "--notify-fd", "1"]);
+        // polkit ignores a fallback agent for a broker outside any login session, as on a server.
+        let desktop = ["WAYLAND_DISPLAY", "DISPLAY"];
+        if desktop.iter().any(|name| std::env::var_os(name).is_some()) {
+            command.arg("--fallback");
+        }
+        let mut agent = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

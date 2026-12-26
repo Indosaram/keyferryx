@@ -901,6 +901,7 @@ fn resign(signer: &Identity, mut attestation: RemoteAttestation) -> RemoteAttest
 /// Starts one agent request and returns it once the owner can see it.
 async fn ask(
     broker: &Arc<Broker>,
+    mut principal: Principal,
     method: &str,
     params: serde_json::Value,
 ) -> (
@@ -915,7 +916,7 @@ async fn ask(
             method: method.to_owned(),
             params,
         };
-        async move { agent::dispatch(&broker, &mut Principal::Anonymous, &request, None).await }
+        async move { agent::dispatch(&broker, &mut principal, &request, None).await }
     });
     let info = wait_for_pending_approval(broker, &mut watch).await;
     (task, info)
@@ -939,7 +940,7 @@ async fn an_accepted_approver_registers_a_needed_secret_until_it_is_removed() {
     .to_string();
 
     // When the item text differs from the signed one, then nothing is registered.
-    let (task, info) = ask(broker, "need", need).await;
+    let (task, info) = ask(broker, Principal::Anonymous, "need", need).await;
     let digest = approval_request_digest(&info);
     let mut signed = RemoteAttestation::sign(&phone, info.id, digest, false, None);
     signed.item_digest = Some(sha2::Sha256::digest(item.as_bytes()).into());
@@ -965,7 +966,7 @@ async fn an_accepted_approver_registers_a_needed_secret_until_it_is_removed() {
     // And a removed phone can no longer answer.
     assert!(broker.owner_approver_remove(&phone_id).expect("remove"));
     let other = json!({ "title": "Another", "item_kind": "api_key", "reason": "deploy" });
-    let (task, info) = ask(broker, "need", other).await;
+    let (task, info) = ask(broker, Principal::Anonymous, "need", other).await;
     let digest = approval_request_digest(&info);
     let mut late = RemoteAttestation::sign(&phone, info.id, digest, false, None);
     late.item_digest = Some(sha2::Sha256::digest(item.as_bytes()).into());
@@ -999,7 +1000,11 @@ async fn an_approver_repeat_limit_is_covered_by_its_signature() {
             "header_name": "authorization"
         }
     });
-    let (task, info) = ask(broker, "request_lease", lease).await;
+    let principal = Principal::Agent {
+        name: "agent:tester:1".to_owned(),
+        capability: String::new(),
+    };
+    let (task, info) = ask(broker, principal, "request_lease", lease).await;
     let digest = approval_request_digest(&info);
     let mut signed = RemoteAttestation::sign(&phone, info.id, digest, false, None);
     signed.grant = Some(GrantLimits {
@@ -1013,7 +1018,9 @@ async fn an_approver_repeat_limit_is_covered_by_its_signature() {
         max_uses: 500,
     });
     assert!(matches!(
-        broker.owner_decide_attested(info.id, digest, &widened).await,
+        broker
+            .owner_decide_attested(info.id, digest, &widened)
+            .await,
         Err(BrokerError::Unauthorized)
     ));
     broker

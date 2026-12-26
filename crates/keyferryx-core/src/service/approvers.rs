@@ -84,7 +84,12 @@ impl Broker {
             ed25519_pub,
             added_at: now_secs(),
         });
-        signed_row::save(&mut self.store()?, &self.identity, APPROVERS_KEY, &approvers)?;
+        signed_row::save(
+            &mut self.store()?,
+            &self.identity,
+            APPROVERS_KEY,
+            &approvers,
+        )?;
         self.record(
             Event::DeviceAdded,
             "owner",
@@ -106,7 +111,12 @@ impl Broker {
         if approvers.len() == before {
             return Ok(false);
         }
-        signed_row::save(&mut self.store()?, &self.identity, APPROVERS_KEY, &approvers)?;
+        signed_row::save(
+            &mut self.store()?,
+            &self.identity,
+            APPROVERS_KEY,
+            &approvers,
+        )?;
         self.record(
             Event::DeviceRevoked,
             "owner",

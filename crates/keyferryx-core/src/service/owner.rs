@@ -30,8 +30,8 @@ use super::agent::resolve_approval;
 use super::broker::{confirmation_method, Broker, BrokerError, LeaseContext};
 use super::grants::GrantLimits;
 use super::protocol::{
-    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody,
-    ItemSummary, LeaseGrant, RemoteAttestation, Reply,
+    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, ItemSummary, LeaseGrant,
+    RemoteAttestation, Reply,
 };
 
 /// Target accepted by the emergency revoke operation.

@@ -17,7 +17,7 @@ A link uses reserved keys in the item's existing encrypted `fields` map, which n
 | `kfx.provider` | `onepassword` or `bitwarden`; absent for a built-in item |
 | `kfx.ref` | 1Password `op://vault/item/field`, or a Bitwarden item id |
 | `kfx.ref.field` | Bitwarden field: `password`, `username`, `notes`, or `field:<name>` |
-| `kfx.http.hosts` | Newline-separated host allowlist |
+| `kfx.http.hosts` | Newline-separated host allowlist. `host:port` allows only that port |
 | `kfx.http.header` | The one header that carries the value |
 | `kfx.http.prefix` | Literal prefix such as `Bearer ` |
 

@@ -182,12 +182,7 @@ impl Broker {
             )?;
             ApprovalOutcome::Rejected { timeout: false }
         };
-        resolve_approval(self, approval_id, Ok(outcome))?;
-        if approve {
-            Ok(())
-        } else {
-            Err(BrokerError::Rejected { timeout: false })
-        }
+        resolve_approval(self, approval_id, Ok(outcome))
     }
 
     /// Approves a pending approval using a signed remote device attestation.

@@ -593,12 +593,11 @@ async fn explicit_owner_rejection_is_audited_without_a_presence_claim() {
     .await
     .expect("approval pending");
     // When: the owner rejects it explicitly.
-    let error = harness
+    harness
         .broker
         .owner_decide(approval_id, false, None, false)
         .await
-        .expect_err("rejection surfaces as an error");
-    assert!(matches!(error, BrokerError::Rejected { timeout: false }));
+        .expect("a refusal that was applied is a success for the owner");
     let _ = timeout(STEP, pending).await;
     // Then: the audit names the rejection, not a presence denial that never ran.
     let audit = harness.broker.owner_audit_tail(50).expect("audit tail");

@@ -70,7 +70,7 @@ pub(crate) fn validate_target(target: &Url, host_allow: &[String]) -> Result<(),
         _ => return Err(HttpError::InsecureScheme),
     }
     match target.host_str() {
-        Some(host) if host_allowed(host, host_allow) => Ok(()),
+        Some(host) if host_allowed(host, target.port_or_known_default(), host_allow) => Ok(()),
         _ => Err(HttpError::HostNotAllowed),
     }
 }
@@ -83,10 +83,15 @@ fn is_loopback(host: &Host<&str>) -> bool {
     }
 }
 
-fn host_allowed(host: &str, host_allow: &[String]) -> bool {
+/// An entry with a `:port` allows only that port; without one it allows every port.
+fn host_allowed(host: &str, port: Option<u16>, host_allow: &[String]) -> bool {
     let lower = host.to_ascii_lowercase();
     host_allow.iter().any(|entry| {
-        let pattern = entry.to_ascii_lowercase();
+        let entry = entry.to_ascii_lowercase();
+        let (pattern, allowed_port) = split_port(&entry);
+        if allowed_port.is_some() && allowed_port != port {
+            return false;
+        }
         match pattern.strip_prefix("*.") {
             Some(suffix) => lower
                 .strip_suffix(suffix)
@@ -96,11 +101,21 @@ fn host_allowed(host: &str, host_allow: &[String]) -> bool {
     })
 }
 
+/// Splits `host:port`. The colons inside a bracketed IPv6 address belong to the host.
+fn split_port(entry: &str) -> (&str, Option<u16>) {
+    match entry.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') || host.ends_with(']') => {
+            port.parse().map_or((entry, None), |port| (host, Some(port)))
+        }
+        _ => (entry, None),
+    }
+}
+
 /// Test-only expose of the host matcher so integration tests can pin wildcard scope.
 #[doc(hidden)]
 #[must_use]
 pub fn host_allowed_for_test(host: &str, host_allow: &[String]) -> bool {
-    host_allowed(host, host_allow)
+    host_allowed(host, None, host_allow)
 }
 
 /// `(scheme, host, effective port)` identifying one origin.
@@ -152,10 +167,20 @@ mod tests {
     #[test]
     fn wildcard_allow_matches_only_subdomains() {
         let allow = vec!["*.example.com".to_owned()];
-        assert!(host_allowed("api.example.com", &allow));
-        assert!(host_allowed("API.EXAMPLE.COM", &allow));
-        assert!(!host_allowed("example.com", &allow));
-        assert!(!host_allowed("evil-example.com", &allow));
+        assert!(host_allowed("api.example.com", Some(443), &allow));
+        assert!(host_allowed("API.EXAMPLE.COM", Some(443), &allow));
+        assert!(!host_allowed("example.com", Some(443), &allow));
+        assert!(!host_allowed("evil-example.com", Some(443), &allow));
+    }
+
+    #[test]
+    fn an_entry_with_a_port_allows_only_that_port() {
+        let allow = vec!["127.0.0.1:8080".to_owned(), "[::1]:9000".to_owned()];
+        assert!(host_allowed("127.0.0.1", Some(8080), &allow));
+        assert!(!host_allowed("127.0.0.1", Some(8081), &allow));
+        assert!(host_allowed("[::1]", Some(9000), &allow));
+        assert!(!host_allowed("[::1]", Some(9001), &allow));
+        assert!(host_allowed("[::1]", Some(9001), &["[::1]".to_owned()]));
     }
 
     #[test]

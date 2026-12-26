@@ -91,13 +91,7 @@ pub async fn dispatch(
     match AgentMethod::parse(&request.method) {
         AgentMethod::Hello => hello(broker, principal, &request.params, transport_token).await,
         AgentMethod::Status => status(broker).await,
-        AgentMethod::ListItems => {
-            let mut items = list_local_items(broker)?;
-            if let Some(list) = items.as_array_mut() {
-                list.extend(super::holder::items(broker, principal).await?);
-            }
-            Ok(items)
-        }
+        AgentMethod::ListItems => list_items(broker),
         AgentMethod::Register => register(broker, &request.params).await,
         AgentMethod::RequestLease => request_lease(broker, principal, &request.params).await,
         AgentMethod::Exec => exec(broker, principal, &request.params).await,
@@ -177,7 +171,7 @@ async fn status(broker: &Arc<Broker>) -> Result<Value, BrokerError> {
     })?)
 }
 
-pub(super) fn list_local_items(broker: &Broker) -> Result<Value, BrokerError> {
+pub(super) fn list_items(broker: &Broker) -> Result<Value, BrokerError> {
     let store = broker.store()?;
     let summaries = store
         .list()?

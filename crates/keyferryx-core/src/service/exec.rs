@@ -4,7 +4,7 @@
 //! shell, or environment. Output redaction is defense in depth only.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -189,50 +189,7 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
         principal,
         &leases,
     )?;
-    let (program_path, program_sha256, argv_template, env_name, interpreter_approved) =
-        match &pending.purpose {
-            Purpose::Exec {
-                program_path,
-                program_sha256,
-                argv_template,
-                env_name,
-                interpreter_approved,
-            } => (
-                program_path.clone(),
-                *program_sha256,
-                argv_template.clone(),
-                env_name.clone(),
-                *interpreter_approved,
-            ),
-            Purpose::Http { .. } | Purpose::BrowserFill { .. } | Purpose::SshAskpass { .. } => {
-                return Err(ExecError::WrongPurpose)
-            }
-        };
-    let canonical = std::fs::canonicalize(&program_path).map_err(|_| ExecError::ProgramChanged)?;
-    if canonical != program_path || hash_executable(&canonical)? != program_sha256 {
-        return Err(ExecError::ProgramChanged);
-    }
-    if let Some(requested) = request.requested_program {
-        let requested =
-            std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
-        if requested != canonical {
-            return Err(ExecError::ProgramMismatch);
-        }
-    }
-    if is_interpreter(&canonical) && !interpreter_approved {
-        return Err(ExecError::InterpreterRefused);
-    }
-    let rendered = render_argv(&argv_template, params).map_err(|error| match error {
-        crate::lease::LeaseError::PatternMismatch(name) => {
-            ExecError::InvalidArgs(format!("{name} failed its pattern"))
-        }
-        other => ExecError::InvalidArgs(other.to_string()),
-    })?;
-    if let Some(cwd) = cwd {
-        if !cwd.is_dir() {
-            return Err(ExecError::InvalidCwd);
-        }
-    }
+    let program = prepare(&pending.purpose, params, cwd, request.requested_program)?;
     // Consume one use only after every refusal path has been cleared.
     verify_lease(
         token,
@@ -255,11 +212,89 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
             other => ExecError::Broker(other.to_string()),
         })?;
 
-    let mut command = Command::new(&canonical);
+    spawn(&program, cwd, &secret, &title).await
+}
+
+/// Runs an approved program with a value that another machine's broker sealed to this one.
+///
+/// The purpose must come from that broker, not from the requesting agent: the program bytes and
+/// arguments are checked against it exactly as for a local lease.
+///
+/// # Errors
+/// Refuses a changed program, an unapproved interpreter, invalid arguments or a missing cwd.
+pub async fn run_sealed(
+    purpose: &Purpose,
+    cwd: Option<&Path>,
+    secret: &Zeroizing<String>,
+    title: &str,
+) -> Result<ExecResult, ExecError> {
+    let program = prepare(purpose, &HashMap::new(), cwd, None)?;
+    spawn(&program, cwd, secret, title).await
+}
+
+struct PreparedProgram {
+    path: PathBuf,
+    args: Vec<String>,
+    env_name: String,
+}
+
+fn prepare(
+    purpose: &Purpose,
+    params: &HashMap<String, String>,
+    cwd: Option<&Path>,
+    requested_program: Option<&Path>,
+) -> Result<PreparedProgram, ExecError> {
+    let Purpose::Exec {
+        program_path,
+        program_sha256,
+        argv_template,
+        env_name,
+        interpreter_approved,
+    } = purpose
+    else {
+        return Err(ExecError::WrongPurpose);
+    };
+    let canonical = std::fs::canonicalize(program_path).map_err(|_| ExecError::ProgramChanged)?;
+    if canonical != *program_path || hash_executable(&canonical)? != *program_sha256 {
+        return Err(ExecError::ProgramChanged);
+    }
+    if let Some(requested) = requested_program {
+        let requested =
+            std::fs::canonicalize(requested).unwrap_or_else(|_| requested.to_path_buf());
+        if requested != canonical {
+            return Err(ExecError::ProgramMismatch);
+        }
+    }
+    if is_interpreter(&canonical) && !interpreter_approved {
+        return Err(ExecError::InterpreterRefused);
+    }
+    let args = render_argv(argv_template, params).map_err(|error| match error {
+        crate::lease::LeaseError::PatternMismatch(name) => {
+            ExecError::InvalidArgs(format!("{name} failed its pattern"))
+        }
+        other => ExecError::InvalidArgs(other.to_string()),
+    })?;
+    if cwd.is_some_and(|cwd| !cwd.is_dir()) {
+        return Err(ExecError::InvalidCwd);
+    }
+    Ok(PreparedProgram {
+        path: canonical,
+        args,
+        env_name: env_name.clone(),
+    })
+}
+
+async fn spawn(
+    program: &PreparedProgram,
+    cwd: Option<&Path>,
+    secret: &Zeroizing<String>,
+    title: &str,
+) -> Result<ExecResult, ExecError> {
+    let mut command = Command::new(&program.path);
     command
-        .args(&rendered)
+        .args(&program.args)
         .env_clear()
-        .envs(minimal_env(&env_name, &secret))
+        .envs(minimal_env(&program.env_name, secret))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -291,8 +326,8 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
     let stderr = await_reader("stderr", &mut stderr_task).await??;
     Ok(ExecResult {
         exit_code: status.code().unwrap_or(-1),
-        stdout: redact(&stdout, secret.as_bytes(), &title),
-        stderr: redact(&stderr, secret.as_bytes(), &title),
+        stdout: redact(&stdout, secret.as_bytes(), title),
+        stderr: redact(&stderr, secret.as_bytes(), title),
     })
 }
 

@@ -1,19 +1,19 @@
 //! Requests between this broker and the machine that holds the owner's vault.
 //!
-//! A machine without the owner's secrets keeps its own broker, which knows which local process is
-//! asking. An item that broker does not have is requested from the holder through a host hook.
+//! A machine that defers to a holder keeps its own broker, which knows which local process is
+//! asking, and passes every one-request operation to the holder through a host hook. Its own items
+//! are not used, so the owner always approves on the holder.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::broker::{Broker, BrokerError};
 use super::protocol::Principal;
-use super::use_layer::{find_item, UseError};
 
-/// Methods a machine without the item may ask its holder for.
+/// Methods a machine may ask its holder for.
 pub const HOLDER_METHODS: [&str; 5] = ["list_items", "need", "use.http", "use.run", "use.fill"];
 const MAX_PRINCIPAL_BYTES: usize = 256;
 
@@ -39,7 +39,7 @@ pub trait Holder: Send + Sync {
     fn call<'a>(&'a self, principal: &'a str, method: &'a str, params: Value) -> HolderFuture<'a>;
 }
 
-/// Asks the holder when this broker does not have the item. `None` means: handle it here.
+/// Passes a request to the holder. `None` means: handle it here.
 pub(super) async fn forward(
     broker: &Arc<Broker>,
     principal: &Principal,
@@ -47,42 +47,20 @@ pub(super) async fn forward(
     params: &Value,
 ) -> Option<Result<Value, BrokerError>> {
     let holder = broker.holder()?;
-    let name = match method {
-        "use.http" | "use.run" | "use.fill" | "browser_fill" => "item",
-        "need" => "title",
-        _ => return None,
-    };
-    let wanted = params.get(name).and_then(Value::as_str)?;
-    match find_item(broker, wanted) {
-        Err(BrokerError::Use(UseError::ItemNotFound)) => {}
-        _ => return None,
-    }
     let method = if method == "browser_fill" {
         "use.fill"
     } else {
         method
     };
+    if !HOLDER_METHODS.contains(&method) {
+        return None;
+    }
     Some(
         holder
             .call(principal.as_str(), method, params.clone())
             .await
             .map_err(BrokerError::Holder),
     )
-}
-
-/// The holder's item summaries, to be listed after the local ones.
-pub(super) async fn items(
-    broker: &Arc<Broker>,
-    principal: &Principal,
-) -> Result<Vec<Value>, BrokerError> {
-    let Some(holder) = broker.holder() else {
-        return Ok(Vec::new());
-    };
-    let items = holder
-        .call(principal.as_str(), "list_items", json!({}))
-        .await
-        .map_err(BrokerError::Holder)?;
-    Ok(serde_json::from_value(items)?)
 }
 
 /// Principal of a request that another machine makes for one of its own principals.
@@ -122,7 +100,7 @@ pub async fn serve_machine(
     params: &Value,
 ) -> Result<Value, BrokerError> {
     match method {
-        "list_items" => super::agent::list_local_items(broker),
+        "list_items" => super::agent::list_items(broker),
         "need" => super::use_layer::need(broker, principal, params).await,
         "use.http" => super::use_layer::http(broker, principal, params).await,
         "use.fill" => super::agent::browser_fill(broker, principal, params).await,

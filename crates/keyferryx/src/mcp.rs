@@ -448,7 +448,7 @@ impl KeyferryxMcp {
     }
 
     #[tool(
-        description = "Asks the owner to register a missing secret and returns its item id, never its value. Never ask for the value in chat."
+        description = "Asks the owner to register a missing secret and returns its item id; it never returns secret values. Never ask for the value in chat."
     )]
     async fn need_secret(
         &self,

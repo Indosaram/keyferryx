@@ -714,7 +714,7 @@ impl Broker {
         Ok(providers.resolve(item).await?)
     }
 
-    /// Sets or clears the machine asked for items this vault does not have.
+    /// Sets or clears the machine that answers one-request operations instead of this vault.
     pub fn set_holder(&self, holder: Option<Arc<dyn super::holder::Holder>>) {
         *self
             .holder

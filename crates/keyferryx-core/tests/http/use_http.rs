@@ -206,7 +206,7 @@ impl keyferryx_core::service::holder::Holder for SecondBroker {
 }
 
 #[tokio::test]
-async fn a_machine_without_the_item_uses_it_through_its_holder() {
+async fn a_machine_uses_items_through_its_holder() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(header(HEADER, format!("Bearer {SECRET}").as_str()))

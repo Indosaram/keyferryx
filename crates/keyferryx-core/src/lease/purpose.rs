@@ -10,9 +10,10 @@ use super::{ArgSlot, LeaseError, INTERPRETERS, MAX_PARAM_BYTES};
 /// Returns true when the canonical file name names a shell or interpreter.
 pub fn is_interpreter(path: &Path) -> bool {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Split on both separators: the path may name a program on a machine with another OS.
     let name = resolved
-        .file_name()
-        .and_then(|value| value.to_str())
+        .to_str()
+        .and_then(|value| value.rsplit(['/', '\\']).next())
         .unwrap_or_default()
         .to_ascii_lowercase();
     let stem = name

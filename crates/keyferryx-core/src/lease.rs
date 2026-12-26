@@ -115,6 +115,17 @@ impl HttpPurpose {
     }
 }
 
+fn validate_env_name(name: &str) -> Result<(), LeaseError> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err(LeaseError::InvalidEnvName(name.to_owned()));
+    }
+    Ok(())
+}
+
 /// Validates one HTTP delivery rule without allocating.
 pub(super) fn validate_http(
     host_allow: &[String],
@@ -218,20 +229,37 @@ impl LeasePurpose {
                     .map_err(|_| LeaseError::InvalidPattern(pattern.clone()))?;
             }
         }
-        if input.env_name.is_empty()
-            || !input
-                .env_name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
-            return Err(LeaseError::InvalidEnvName(input.env_name.clone()));
-        }
+        validate_env_name(&input.env_name)?;
         Ok(Purpose::Exec {
             program_path: canonical.clone(),
             program_sha256: hash_executable(&canonical)?,
             argv_template: input.argv_template,
             env_name: input.env_name,
             interpreter_approved: input.interpreter_approved,
+        })
+    }
+
+    /// Describes a program on another machine, which hashed it itself. That machine checks the
+    /// digest again before it runs the program.
+    ///
+    /// # Errors
+    /// Returns [`LeaseError::NonCanonicalPath`] or [`LeaseError::InvalidEnvName`].
+    pub fn remote_exec(
+        program_path: PathBuf,
+        program_sha256: [u8; 32],
+        args: Vec<String>,
+        env_name: String,
+    ) -> Result<Purpose, LeaseError> {
+        if program_path.as_os_str().is_empty() {
+            return Err(LeaseError::NonCanonicalPath);
+        }
+        validate_env_name(&env_name)?;
+        Ok(Purpose::Exec {
+            program_path,
+            program_sha256,
+            argv_template: args.into_iter().map(ArgSlot::Literal).collect(),
+            env_name,
+            interpreter_approved: false,
         })
     }
 

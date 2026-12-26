@@ -60,7 +60,11 @@ async fn an_item_without_a_delivery_rule_is_refused_before_asking_the_owner() {
         "DELIVERY_NOT_CONFIGURED"
     );
     assert_eq!(harness.broker.pending_approvals().expect("pending"), 0);
-    assert!(server.received_requests().await.expect("requests").is_empty());
+    assert!(server
+        .received_requests()
+        .await
+        .expect("requests")
+        .is_empty());
     harness.shutdown().await;
 }
 
@@ -77,7 +81,11 @@ async fn an_agent_cannot_send_the_value_to_a_host_the_item_does_not_name() {
         .approved("use.http", call(&server))
         .await
         .expect_err("host is not allowed");
-    assert!(server.received_requests().await.expect("requests").is_empty());
+    assert!(server
+        .received_requests()
+        .await
+        .expect("requests")
+        .is_empty());
     harness.shutdown().await;
 }
 
@@ -115,7 +123,11 @@ async fn a_task_grant_covers_its_uses_and_then_the_owner_is_asked_again() {
             .await
             .expect("covered by the grant");
     }
-    assert!(harness.broker.owner_grants_list().expect("grants").is_empty());
+    assert!(harness
+        .broker
+        .owner_grants_list()
+        .expect("grants")
+        .is_empty());
     harness
         .approved("use.http", call(&server))
         .await

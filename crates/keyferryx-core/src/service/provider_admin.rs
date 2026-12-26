@@ -33,8 +33,7 @@ struct StoredProgram {
 /// Loads the connected programs. `None` means the row exists but cannot be trusted, which leaves
 /// every manager disconnected until the owner connects it again.
 pub(super) fn load(store: &Store<'_>, identity: &Identity) -> Option<Providers> {
-    let stored: BTreeMap<String, StoredProgram> =
-        signed_row::load(store, identity, PROGRAMS_KEY)?;
+    let stored: BTreeMap<String, StoredProgram> = signed_row::load(store, identity, PROGRAMS_KEY)?;
     let mut providers = Providers::default();
     for (name, program) in stored {
         let sha256 = <[u8; 32]>::try_from(hex::decode(program.sha256).ok()?).ok()?;
@@ -303,7 +302,9 @@ mod tests {
     #[test]
     fn an_edit_keeps_everything_it_does_not_name() {
         let mut edited = item();
-        patch(json!({"title": "renamed"})).apply(&mut edited).unwrap();
+        patch(json!({"title": "renamed"}))
+            .apply(&mut edited)
+            .unwrap();
         assert_eq!(edited.title, "renamed");
         assert_eq!(edited.secret.expose_secret(), "old");
         assert_eq!(edited.tags, ["keep"]);

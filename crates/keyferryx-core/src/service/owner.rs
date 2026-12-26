@@ -56,7 +56,7 @@ pub struct ItemInput {
 #[derive(Clone, Debug)]
 pub enum ProvidedItem {
     /// Registers a new item.
-    New(ItemInput, super::provider_admin::ItemPatch),
+    New(Box<(ItemInput, super::provider_admin::ItemPatch)>),
     /// Names an item the vault already holds.
     Existing(ItemId),
 }
@@ -85,7 +85,13 @@ impl Broker {
         ttl_override: Option<i64>,
         interpreter_approved: bool,
     ) -> Result<(), BrokerError> {
-        self.decide(approval_id, approve, ttl_override, interpreter_approved, None)
+        self.decide(
+            approval_id,
+            approve,
+            ttl_override,
+            interpreter_approved,
+            None,
+        )
     }
 
     /// Approves one request and lets the same agent repeat it within `limits`.
@@ -335,7 +341,7 @@ impl Broker {
                 self.confirm_owner(&format!("let the agent know about \"{title}\""))?;
                 id
             }
-            ProvidedItem::New(input, settings) => self.owner_item_add_with(&input, settings)?,
+            ProvidedItem::New(new) => self.owner_item_add_with(&new.0, new.1)?,
         };
         resolve_approval(self, approval_id, Ok(ApprovalOutcome::Provided(id.clone())))?;
         Ok(id)
@@ -885,10 +891,7 @@ pub async fn dispatch_owner(
             let approval_id = parse_uuid(params, "approval_id")?;
             let provided = match (params.get("item_id"), params.get("item")) {
                 (Some(id), None) => ProvidedItem::Existing(super::broker::parse_item_id(id)?),
-                (None, Some(item)) => {
-                    let (input, settings) = parse_new_item(item)?;
-                    ProvidedItem::New(input, settings)
-                }
+                (None, Some(item)) => ProvidedItem::New(Box::new(parse_new_item(item)?)),
                 _ => {
                     return Err(BrokerError::BadRequest(
                         "exactly one of item_id and item is required".into(),
@@ -936,10 +939,8 @@ pub async fn dispatch_owner(
         "provider.list" => broker.owner_provider_list(),
         "provider.connect" => {
             let path = params.get("path").and_then(Value::as_str);
-            broker.owner_provider_connect(
-                parse_provider(params)?,
-                path.map(std::path::Path::new),
-            )?;
+            broker
+                .owner_provider_connect(parse_provider(params)?, path.map(std::path::Path::new))?;
             Ok(json!({ "ok": true }))
         }
         "provider.disconnect" => {
@@ -972,7 +973,9 @@ pub async fn dispatch_owner(
         }
         "reveal" => {
             let id = parse_item_id_value(params)?;
-            let secret = broker.resolve_secret(broker.owner_reveal_item(&id)?).await?;
+            let secret = broker
+                .resolve_secret(broker.owner_reveal_item(&id)?)
+                .await?;
             Ok(json!({ "secret": secret.as_str() }))
         }
         "lease.redeem_browser_fill" => {

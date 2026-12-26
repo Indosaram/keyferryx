@@ -164,7 +164,9 @@ pub fn source_of(item: &Item) -> Result<SecretSource, ProviderError> {
         Some(ProviderKind::OnePassword) => {
             let path = reference
                 .strip_prefix("op://")
-                .ok_or(ProviderError::InvalidLink("reference must start with op://"))?;
+                .ok_or(ProviderError::InvalidLink(
+                    "reference must start with op://",
+                ))?;
             if path.split('/').count() < 3
                 || path.split('/').any(str::is_empty)
                 || reference.chars().any(char::is_control)
@@ -315,7 +317,13 @@ impl Providers {
         const PASSWORD_ENV: &str = "KEYFERRYX_BW_PASSWORD";
         let mut command = Command::new(self.program(ProviderKind::Bitwarden)?);
         command
-            .args(["unlock", "--raw", "--nointeraction", "--passwordenv", PASSWORD_ENV])
+            .args([
+                "unlock",
+                "--raw",
+                "--nointeraction",
+                "--passwordenv",
+                PASSWORD_ENV,
+            ])
             .env_remove("BW_SESSION")
             .env(PASSWORD_ENV, password.as_str());
         let session = text(read(command).await?)?;

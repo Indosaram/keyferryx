@@ -272,8 +272,14 @@ mod tests {
     #[test]
     fn an_interpreter_grant_covers_only_the_approved_code() {
         let approved = exec("/usr/bin/python3", "job.py");
-        assert!(purpose_covers(&approved, &exec("/usr/bin/python3", "job.py")));
-        assert!(!purpose_covers(&approved, &exec("/usr/bin/python3", "evil.py")));
+        assert!(purpose_covers(
+            &approved,
+            &exec("/usr/bin/python3", "job.py")
+        ));
+        assert!(!purpose_covers(
+            &approved,
+            &exec("/usr/bin/python3", "evil.py")
+        ));
         assert!(purpose_covers(
             &exec("/usr/bin/gh", "a"),
             &exec("/usr/bin/gh", "b")

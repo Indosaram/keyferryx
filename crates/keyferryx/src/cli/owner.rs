@@ -8,9 +8,7 @@ use tokio::time::{sleep, Duration};
 
 use keyferryx_core::audit::parse_stats_window;
 use keyferryx_core::provider::{FIELD_PROVIDER, FIELD_REF, FIELD_REF_FIELD};
-use keyferryx_core::service::use_layer::{
-    FIELD_HTTP_HEADER, FIELD_HTTP_HOSTS, FIELD_HTTP_PREFIX,
-};
+use keyferryx_core::service::use_layer::{FIELD_HTTP_HEADER, FIELD_HTTP_HOSTS, FIELD_HTTP_PREFIX};
 
 use super::{
     read_secret, ApprovalsArgs, ApproveArgs, AuditCommand, BitwardenArgs, ClientTransport,

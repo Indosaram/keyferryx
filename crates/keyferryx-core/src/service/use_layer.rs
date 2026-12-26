@@ -9,11 +9,13 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
-use crate::lease::{ArgSlot, ExecLeaseInput, HttpPurpose, LeasePurpose};
+use crate::audit::Event;
+use crate::lease::{is_interpreter, ArgSlot, ExecLeaseInput, HttpPurpose, LeasePurpose, Purpose};
 use crate::store::{Item, ItemId, SecretString};
 
-use super::broker::{Broker, BrokerError};
+use super::broker::{now_secs, Broker, BrokerError};
 use super::protocol::{
     ApprovalInfo, ApprovalKind, ApprovalOutcome, NeedRequest, Principal, WirePurpose,
 };
@@ -122,7 +124,7 @@ pub(super) fn grant_purpose(
     broker: &Broker,
     item: &ItemId,
     params: &Value,
-) -> Result<crate::lease::Purpose, BrokerError> {
+) -> Result<Purpose, BrokerError> {
     match params.get("purpose") {
         Some(purpose) => Ok(super::broker::parse_purpose(purpose)?.1),
         None => Ok(LeasePurpose::http(http_delivery(
@@ -177,12 +179,20 @@ pub(super) async fn run(
     let item = find_item(broker, &request.item)?;
     let program = std::fs::canonicalize(&request.program)
         .map_err(|_| crate::lease::LeaseError::NonCanonicalPath)?;
-    let purpose = LeasePurpose::exec(ExecLeaseInput {
+    let mut purpose = LeasePurpose::exec(ExecLeaseInput {
         program_path: program,
         argv_template: request.args.into_iter().map(ArgSlot::Literal).collect(),
         env_name: request.env,
-        interpreter_approved: false,
+        interpreter_approved: true,
     })?;
+    // Building the purpose is not the approval: policy or the owner must still allow it.
+    if let Purpose::Exec {
+        interpreter_approved,
+        ..
+    } = &mut purpose
+    {
+        *interpreter_approved = false;
+    }
     let grant = super::agent::authorize(
         broker,
         principal,
@@ -242,5 +252,102 @@ pub(super) async fn need(
         ApprovalOutcome::Lease(_) | ApprovalOutcome::Register { .. } => {
             Err(BrokerError::Transport("wrong approval outcome".into()))
         }
+    }
+}
+
+/// One run on a machine that does not hold the vault.
+#[derive(Clone, Debug)]
+pub struct RemoteRun {
+    /// Item id or exact title.
+    pub item: String,
+    /// Program path on that machine.
+    pub program: PathBuf,
+    /// Digest that machine computed; it checks the digest again before running.
+    pub program_sha256: [u8; 32],
+    /// Exact arguments.
+    pub args: Vec<String>,
+    /// Environment variable that receives the value.
+    pub env: String,
+    /// Shown to the owner when approval is needed.
+    pub reason: String,
+}
+
+/// An authorized remote run. The caller must seal `secret` to the machine that asked.
+pub struct RemoteRunGrant {
+    /// Lease consumed for this run.
+    pub lease_id: uuid::Uuid,
+    /// Item in use.
+    pub item_id: ItemId,
+    /// Item title.
+    pub title: String,
+    /// Exactly what was approved.
+    pub purpose: Purpose,
+    /// Expiry as Unix seconds.
+    pub expires_at: i64,
+    /// The value.
+    pub secret: Zeroizing<String>,
+}
+
+impl Broker {
+    /// Authorizes one run on another machine under the same policy, grants and owner approval as
+    /// a local run. This is a host API: it returns the value and is never on the agent surface.
+    ///
+    /// # Errors
+    /// Returns lookup, authorization, provider or audit failures.
+    pub async fn host_remote_run(
+        self: &Arc<Self>,
+        principal: &Principal,
+        run: RemoteRun,
+    ) -> Result<RemoteRunGrant, BrokerError> {
+        let item = find_item(self, &run.item)?;
+        let mut purpose =
+            LeasePurpose::remote_exec(run.program, run.program_sha256, run.args, run.env)?;
+        let grant = super::agent::authorize(
+            self,
+            principal,
+            item.id.clone(),
+            WirePurpose::from_lease(&purpose),
+            purpose.clone(),
+            run.reason,
+        )
+        .await?;
+        if let Purpose::Exec {
+            program_path,
+            interpreter_approved,
+            ..
+        } = &mut purpose
+        {
+            *interpreter_approved = is_interpreter(program_path);
+        }
+        {
+            let mut store = self.store()?;
+            let mut leases = self.lease_state(&store)?;
+            leases.consume_by_id(
+                &grant.lease_id,
+                &String::from(item.id.clone()),
+                principal.as_str(),
+                1,
+                grant.expires_at,
+                now_secs(),
+            )?;
+            let epoch = leases.state_epoch();
+            crate::lease::sync_epoch_anchor(&mut store, epoch)?;
+        }
+        self.record(
+            Event::LeaseUsed,
+            principal.as_str(),
+            Some(item.id.clone()),
+            Some(grant.lease_id),
+            Some("remote_exec".to_owned()),
+            None,
+        )?;
+        Ok(RemoteRunGrant {
+            lease_id: grant.lease_id,
+            item_id: item.id.clone(),
+            title: item.title.clone(),
+            purpose,
+            expires_at: grant.expires_at,
+            secret: self.resolve_secret(item).await?,
+        })
     }
 }

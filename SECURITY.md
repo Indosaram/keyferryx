@@ -33,7 +33,7 @@ Argon2id and scrypt are **not** used by keyferryx. There is no passphrase-based 
 
 ## What the presence check covers
 
-Every owner mutation (add, update, delete, reveal, approve, policy apply, revoke, device operations when available) is gated by `keyferryx_core::presence::Presence` on the broker side. The implementations use LocalAuthentication on macOS, Windows Hello on Windows, and polkit `auth_self` on Linux. A TTY yes/no answer is never an authorization gate. A session capability only proves which agent is asking. It never approves a request by itself.
+Every owner mutation (add, update, delete, reveal, approve, policy apply, revoke, device operations when available) is gated by `keyferryx_core::presence::Presence` on the broker side. The implementations use LocalAuthentication on macOS, Windows Hello on Windows, and polkit `auth_self` on Linux. A TTY yes/no answer is never an authorization gate; on a Linux server polkit asks for the login password in the owner's terminal. A session capability only proves which agent is asking. It never approves a request by itself.
 
 ## Non-goals
 

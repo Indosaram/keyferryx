@@ -1,4 +1,4 @@
-//! Blocking, one-decision OS user-presence confirmation. Never prompts on a TTY.
+//! Blocking, one-decision OS user-presence confirmation. The broker never prompts on a TTY.
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -10,11 +10,15 @@ mod linux;
 mod macos;
 mod process;
 mod protocol;
+#[cfg(target_os = "linux")]
+mod terminal;
 #[cfg(target_os = "windows")]
 mod windows;
 
 pub use helper::HelperPresence;
 pub use protocol::encode_helper_result;
+#[cfg(target_os = "linux")]
+pub use terminal::TerminalPrompt;
 
 /// The OS mechanism which confirmed this decision.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

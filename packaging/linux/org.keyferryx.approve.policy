@@ -8,8 +8,9 @@
   <action id="org.keyferryx.approve">
     <description>Approve a keyferryx owner operation</description>
     <message>Authenticate to approve this keyferryx operation</message>
+    <!-- allow_any: a server broker has no local session; its owner answers over SSH. -->
     <defaults>
-      <allow_any>no</allow_any>
+      <allow_any>auth_self</allow_any>
       <allow_inactive>no</allow_inactive>
       <allow_active>auth_self</allow_active>
     </defaults>

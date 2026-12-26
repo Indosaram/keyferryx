@@ -49,7 +49,7 @@ zeroize = "1"
 toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", features = ["socket", "user"] }
+nix = { version = "0.30", features = ["socket", "term", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

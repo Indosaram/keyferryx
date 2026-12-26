@@ -42,7 +42,7 @@ This premise is deliberately weaker than "the agent is a normal trusted CLI". It
 | Lease tokens | held by the agent after issue | Ed25519 signature, item/principal/machine/purpose binding, TTL, max uses, signed revocation state |
 | Policy | signed envelope in store meta | Ed25519 signature, revision floor, fail-closed parse |
 | Audit chain | `audit.jsonl` and `audit-<n>.jsonl` | hash chain, Ed25519 signatures, single-writer lock |
-| Owner approval decision | OS presence prompt, one decision at a time | LocalAuthentication, Windows Hello, or polkit; never a TTY answer |
+| Owner approval decision | OS presence prompt, one decision at a time | LocalAuthentication, Windows Hello, or polkit; never a TTY yes/no answer |
 
 ## Trust boundaries
 
@@ -222,8 +222,10 @@ approval the broker accepts.
   (`crates/keyferryx-core/src/presence.rs` and its platform modules). Nothing on the agent socket
   can answer that call; the method names are in `is_forbidden_agent_method` and the agent dispatch
   table has no arm for them.
-- There is no terminal fallback. A `y` typed into a PTY is not a presence result, so driving a
-  shell cannot approve anything.
+- There is no yes/no terminal fallback. A `y` typed into a PTY is not a presence result. On a Linux
+  server without a desktop, an owner command typed in a terminal starts `pkttyagent`, and polkit asks
+  there for the login password (`crates/keyferryx-core/src/presence/terminal.rs`). An agent that
+  drives that shell still needs the password, which neither the CLI nor the broker sees.
 
 Residual: an agent that can drive the GUI can still click **Approve** on the card, and it can read
 whatever the owner leaves on screen, including a value shown by `keyferryx reveal`. On a machine

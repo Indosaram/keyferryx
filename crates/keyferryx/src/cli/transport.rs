@@ -57,6 +57,11 @@ async fn call_socket(surface: Surface, method: &str, params: Value) -> Result<Va
         let stream = UnixStream::connect(socket_path(&home, surface))
             .await
             .map_err(|error| Error::BrokerUnavailable(error.to_string()))?;
+        #[cfg(target_os = "linux")]
+        let _prompt = matches!(surface, Surface::Owner)
+            .then(|| stream.peer_cred().ok()?.pid()?.try_into().ok())
+            .flatten()
+            .and_then(keyferryx_core::presence::TerminalPrompt::for_broker);
         // The broker binds a connection to a principal only through `hello`.
         let hello = match (surface, method, super::capability()) {
             (Surface::Agent, name, Some(capability)) if name != "hello" => {

@@ -80,6 +80,17 @@ machine's own claim, so a grant is only as narrow as the owner's trust in that m
 Machines that hold their own copy through device sync use it locally and do not need a holder. Device
 sync, conflict handling and attested approval are specified by the causal-sync work and reused here.
 
+## A vault on an always-on server
+
+A Linux server without a desktop can hold the vault, so agents keep working while the owner's own
+computer is off.
+
+1. Install `packaging/linux/org.keyferryx.approve.policy` in `/usr/share/polkit-1/actions/`.
+2. Without a Secret Service, start the broker with `KEYFERRYX_ALLOW_FILE_IDENTITY=1`. The device key
+   is then an unencrypted `0600` file, so anyone who can read that user's files can open the vault.
+3. Run owner commands in an SSH terminal. polkit asks there for the login password; this needs
+   `pkttyagent` and a user that has a password. Later approvals can come from an accepted phone.
+
 ## Limits
 
 - A program started by `use.run` receives the value and can disclose it.

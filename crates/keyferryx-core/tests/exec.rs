@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use keyferryx_core::identity::{DeviceId, MemoryStore};
 use keyferryx_core::lease::{revoke_lease, sync_epoch_anchor, ArgSlot};
@@ -202,12 +202,7 @@ fn result(reply: &Reply) -> &Value {
 }
 
 fn harness_fixture_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock")
-        .as_nanos();
-    let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("kfx-exec-fixture-{nanos}-{pid}"));
+    let dir = std::env::temp_dir().join(format!("kfx-exec-fixture-{}", Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).expect("create fixture dir");
     dir
 }

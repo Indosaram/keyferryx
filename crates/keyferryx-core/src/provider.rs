@@ -505,8 +505,16 @@ mod tests {
 
         fn script(dir: &Path, body: &str) -> PathBuf {
             let path = dir.join("provider");
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let source = dir.join("provider.src");
+            std::fs::write(&source, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
+            // `cp` writes the program, so no parallel test can fork while this process holds it
+            // open for writing, which would make running it fail with ETXTBSY.
+            let copied = std::process::Command::new("cp")
+                .args([&source, &path])
+                .status()
+                .unwrap();
+            assert!(copied.success());
             path
         }
 

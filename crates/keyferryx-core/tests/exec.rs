@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use keyferryx_core::identity::{DeviceId, FileStore};
+use keyferryx_core::identity::{DeviceId, MemoryStore};
 use keyferryx_core::lease::{revoke_lease, sync_epoch_anchor, ArgSlot};
 use keyferryx_core::presence::{PresenceMethod, ScriptedPresence};
 use keyferryx_core::service::owner::ItemInput;
@@ -85,12 +85,9 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
-        let home = std::env::temp_dir().join(format!("kfx-exec-{}", Uuid::new_v4()));
+        let home = std::env::temp_dir().join(format!("kfx-exec-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&home).expect("create home");
-        // The identity is created in this test process, so it needs the same explicit
-        // fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
-        std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
-        let store = Arc::new(FileStore::new(&home).expect("identity store"));
+        let store = Arc::new(MemoryStore::default());
         let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
             .approval_timeout(Duration::from_secs(3))
             .presence_timeout(Duration::from_millis(500))

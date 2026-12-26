@@ -288,7 +288,7 @@ fn presence_helper_tests_are_still_recorded_in_their_own_binary() {
 mod sockets {
     use super::*;
     use keyferryx::cli::socket_path;
-    use keyferryx_core::identity::{DeviceId, FileStore};
+    use keyferryx_core::identity::{DeviceId, MemoryStore};
     use keyferryx_core::presence::{PresenceError, PresenceMethod, ScriptedPresence};
     use keyferryx_core::service::owner::ItemInput;
     use keyferryx_core::service::{Broker, BrokerConfig};
@@ -308,10 +308,7 @@ mod sockets {
         fn new(outcomes: Vec<Result<PresenceMethod, PresenceError>>) -> Self {
             let temp = TempDir::new().expect("private temp home");
             let home = temp.path().to_path_buf();
-            // The broker identity is created in this test process, so it needs the same
-            // explicit fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
-            std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
-            let store = Arc::new(FileStore::new(&home).expect("file identity store"));
+            let store = Arc::new(MemoryStore::default());
             let config = BrokerConfig::new(home.clone(), DeviceId::new(), store)
                 .approval_timeout(std::time::Duration::from_millis(500))
                 .presence_timeout(std::time::Duration::from_millis(500))

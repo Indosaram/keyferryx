@@ -255,7 +255,8 @@ impl Harness {
     }
 
     fn with_config(presence: Arc<ScriptedPresence>, approval_timeout: Duration) -> Self {
-        let home = std::env::temp_dir().join(format!("kfx-broker-{}", uuid::Uuid::new_v4()));
+        // Short, because the sockets inside must fit in 104 bytes below the macOS temp folder.
+        let home = std::env::temp_dir().join(format!("kfx-b-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&home).expect("create home");
         let device = DeviceId::new();
         let config = if cfg!(target_os = "linux") {
@@ -1011,10 +1012,7 @@ async fn tampered_policy_is_audited_at_start() {
         )
         .expect("tamper policy row");
     drop(connection);
-    // The identity is created in this test process, so it needs the same explicit
-    // fallback opt-in the CLI child gets; otherwise FileStore::new refuses.
-    std::env::set_var("KEYFERRYX_ALLOW_FILE_IDENTITY", "1");
-    let store = Arc::new(FileStore::new(&home).expect("file identity store"));
+    let store = Arc::new(MemoryStore::default());
     let device = DeviceId::new();
     // When: the broker starts over the tampered vault.
     let config = BrokerConfig::new(home.clone(), device, store);

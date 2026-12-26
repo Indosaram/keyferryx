@@ -54,7 +54,8 @@ impl SecurityHarness {
         approval_timeout: Duration,
         fill: Option<Arc<dyn keyferryx_core::service::BrowserFillHandler>>,
     ) -> Self {
-        let home = std::env::temp_dir().join(format!("kfx-sec-{}", Uuid::new_v4()));
+        // Short, because the sockets inside must fit in 104 bytes below the macOS temp folder.
+        let home = std::env::temp_dir().join(format!("kfx-sec-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&home).expect("create security test home");
         let store = Arc::new(MemoryStore::default());
         let mut config = BrokerConfig::new(home.clone(), DeviceId::new(), store)

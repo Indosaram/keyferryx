@@ -269,7 +269,7 @@ async fn compiled_binary_answers_initialize_and_tools_list_over_stdio() {
     };
     timeout(exchange).await.expect("stdio exchange");
     child.kill().await.expect("stop child");
-    // Then: tools/list is valid JSON-RPC with exactly the seven agent tools.
+    // Then: tools/list is valid JSON-RPC with exactly the agent tools.
     let mut tools_line = None;
     for line in transcript.lines() {
         if line.trim().is_empty() {
@@ -296,6 +296,7 @@ async fn compiled_binary_answers_initialize_and_tools_list_over_stdio() {
             "http_request",
             "lease_status",
             "list_items",
+            "need_secret",
             "request_access",
             "revoke_my_leases",
         ]
@@ -341,7 +342,7 @@ async fn connect(
 }
 
 #[tokio::test]
-async fn tools_list_exposes_exactly_seven_agent_tools() {
+async fn tools_list_exposes_exactly_the_agent_tools() {
     // Given: an MCP server over a harmless injected client.
     let client = connect(hello_client()).await;
     // When: tools/list is requested.
@@ -360,6 +361,7 @@ async fn tools_list_exposes_exactly_seven_agent_tools() {
             "http_request",
             "lease_status",
             "list_items",
+            "need_secret",
             "request_access",
             "revoke_my_leases",
         ]

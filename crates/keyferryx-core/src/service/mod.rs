@@ -4,6 +4,7 @@ pub mod agent;
 pub mod broker;
 pub mod capability;
 pub mod exec;
+pub mod grants;
 pub mod http;
 pub mod http_error;
 pub mod http_policy;
@@ -15,6 +16,7 @@ pub mod protocol;
 pub mod provider_admin;
 pub mod redact;
 pub mod server;
+mod signed_row;
 pub mod transport;
 pub mod use_layer;
 

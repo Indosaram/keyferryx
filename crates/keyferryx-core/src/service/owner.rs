@@ -25,6 +25,7 @@ use crate::store::{Item, ItemId, ItemKind, SecretString};
 
 use super::agent::resolve_approval;
 use super::broker::{confirmation_method, Broker, BrokerError, LeaseContext};
+use super::grants::GrantLimits;
 use super::protocol::{
     ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, ItemSummary, LeaseGrant,
     Reply,
@@ -75,6 +76,30 @@ impl Broker {
         ttl_override: Option<i64>,
         interpreter_approved: bool,
     ) -> Result<(), BrokerError> {
+        self.decide(approval_id, approve, ttl_override, interpreter_approved, None)
+    }
+
+    /// Approves one request and lets the same agent repeat it within `limits`.
+    ///
+    /// # Errors
+    /// Returns presence, policy or persistence failures.
+    pub async fn owner_approve_for_task(
+        &self,
+        approval_id: Uuid,
+        limits: GrantLimits,
+        interpreter_approved: bool,
+    ) -> Result<(), BrokerError> {
+        self.decide(approval_id, true, None, interpreter_approved, Some(limits))
+    }
+
+    fn decide(
+        &self,
+        approval_id: Uuid,
+        approve: bool,
+        ttl_override: Option<i64>,
+        interpreter_approved: bool,
+        limits: Option<GrantLimits>,
+    ) -> Result<(), BrokerError> {
         let (info, context) = {
             let approvals = self
                 .approvals
@@ -108,6 +133,14 @@ impl Broker {
             None
         };
         let outcome = if approve {
+            if let (Some(limits), Some(context)) = (limits, &context) {
+                self.add_grant(
+                    &context.principal,
+                    &context.item_id,
+                    context.purpose.clone(),
+                    limits,
+                )?;
+            }
             match self.resolve_approved(context, &info, ttl_override, interpreter_approved, method)
             {
                 Ok(outcome) => outcome,
@@ -452,13 +485,20 @@ impl Broker {
         let mut leases = self.lease_state(&store)?;
         match target {
             RevokeTarget::Lease(id) => revoke_lease(&mut leases, id)?,
-            RevokeTarget::Principal(principal) => revoke_principal(&mut leases, &principal)?,
+            RevokeTarget::Principal(principal) => {
+                revoke_principal(&mut leases, &principal)?;
+                self.drop_grants(|_, scope, _| scope == principal)?;
+            }
             RevokeTarget::Item(id) => {
+                self.drop_grants(|_, _, item| *item == id)?;
                 let uuid = Uuid::parse_str(&String::from(id))
                     .map_err(|_| BrokerError::BadRequest("invalid item id".into()))?;
                 revoke_lease_item(&mut leases, uuid)?;
             }
-            RevokeTarget::All => revoke_all(&mut leases)?,
+            RevokeTarget::All => {
+                revoke_all(&mut leases)?;
+                self.drop_grants(|_, _, _| true)?;
+            }
         }
         let epoch = leases.state_epoch();
         crate::lease::sync_epoch_anchor(&mut store, epoch)?;
@@ -541,6 +581,7 @@ impl Broker {
         let mut capabilities = self.capabilities_for_repair()?;
         capabilities.entries.retain(|_, value| value != principal);
         self.save_capabilities(&capabilities)?;
+        self.drop_grants(|_, scope, _| scope == principal)?;
         self.record(Event::Revoked, "owner", None, None, None, None)?;
         Ok(())
     }
@@ -770,9 +811,19 @@ pub async fn dispatch_owner(
                 .get("interpreter_approved")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            broker
-                .owner_decide(id, approve, ttl_override, interpreter)
-                .await?;
+            match params.get("grant") {
+                Some(limits) if approve => {
+                    let limits = serde_json::from_value(limits.clone())?;
+                    broker
+                        .owner_approve_for_task(id, limits, interpreter)
+                        .await?;
+                }
+                _ => {
+                    broker
+                        .owner_decide(id, approve, ttl_override, interpreter)
+                        .await?;
+                }
+            }
             Ok(json!({ "ok": true }))
         }
         "item.add" => {
@@ -792,6 +843,33 @@ pub async fn dispatch_owner(
             Ok(json!({ "ok": true }))
         }
         "item.settings" => broker.owner_item_settings(&parse_item_id_value(params)?),
+        "grant.list" => Ok(serde_json::to_value(broker.owner_grants_list()?)?),
+        "grant.revoke" => {
+            let id = parse_uuid(params, "grant_id")?;
+            Ok(json!({ "revoked": broker.drop_grants(|grant, _, _| *grant == id)? }))
+        }
+        "grant.create" => {
+            let item = super::broker::parse_item_id(
+                params
+                    .get("item")
+                    .ok_or_else(|| BrokerError::BadRequest("item is required".into()))?,
+            )?;
+            let principal = params
+                .get("principal")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrokerError::BadRequest("principal is required".into()))?;
+            let purpose = super::use_layer::grant_purpose(broker, &item, params)?;
+            let limits = params
+                .get("limits")
+                .ok_or_else(|| BrokerError::BadRequest("limits is required".into()))?;
+            let id = broker.owner_grant_create(
+                principal,
+                &item,
+                purpose,
+                serde_json::from_value(limits.clone())?,
+            )?;
+            Ok(json!({ "id": id }))
+        }
         "provider.list" => broker.owner_provider_list(),
         "provider.connect" => {
             let path = params.get("path").and_then(Value::as_str);

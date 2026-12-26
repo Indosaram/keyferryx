@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::Signature;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
@@ -17,21 +16,12 @@ use crate::provider::{
 use crate::store::{Item, ItemId, SecretString, Store};
 
 use super::broker::{Broker, BrokerError};
+use super::signed_row;
 use super::use_layer::{http_delivery, FIELD_HTTP_HEADER, FIELD_HTTP_HOSTS, FIELD_HTTP_PREFIX};
 
 const PROGRAMS_KEY: &str = "provider_programs";
-/// Domain separator: this signature can never be replayed as another signed row.
-const PREIMAGE_DOMAIN: &[u8] = b"keyferryx-provider-programs-v1\0";
 const LINK_FIELDS: [&str; 3] = [FIELD_PROVIDER, FIELD_REF, FIELD_REF_FIELD];
 const DELIVERY_FIELDS: [&str; 3] = [FIELD_HTTP_HOSTS, FIELD_HTTP_HEADER, FIELD_HTTP_PREFIX];
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignedPrograms {
-    device_id: String,
-    programs: BTreeMap<String, StoredProgram>,
-    sig: String,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,37 +30,13 @@ struct StoredProgram {
     sha256: String,
 }
 
-fn preimage(
-    device_id: &str,
-    programs: &BTreeMap<String, StoredProgram>,
-) -> Result<Vec<u8>, serde_json::Error> {
-    let mut bytes = PREIMAGE_DOMAIN.to_vec();
-    bytes.extend_from_slice(device_id.as_bytes());
-    bytes.push(0);
-    bytes.extend_from_slice(&serde_json::to_vec(programs)?);
-    Ok(bytes)
-}
-
 /// Loads the connected programs. `None` means the row exists but cannot be trusted, which leaves
 /// every manager disconnected until the owner connects it again.
 pub(super) fn load(store: &Store<'_>, identity: &Identity) -> Option<Providers> {
-    let Some(bytes) = store.get_meta(PROGRAMS_KEY).ok()? else {
-        return Some(Providers::default());
-    };
-    let stored: SignedPrograms = serde_json::from_slice(&bytes).ok()?;
-    if stored.device_id != identity.device_id().to_string() {
-        return None;
-    }
-    let signature = stored.sig.parse::<Signature>().ok()?;
-    identity
-        .verifying_key()
-        .verify_strict(
-            &preimage(&stored.device_id, &stored.programs).ok()?,
-            &signature,
-        )
-        .ok()?;
+    let stored: BTreeMap<String, StoredProgram> =
+        signed_row::load(store, identity, PROGRAMS_KEY)?;
     let mut providers = Providers::default();
-    for (name, program) in stored.programs {
+    for (name, program) in stored {
         let sha256 = <[u8; 32]>::try_from(hex::decode(program.sha256).ok()?).ok()?;
         providers.connect(
             ProviderKind::parse(&name)?,
@@ -85,12 +51,11 @@ fn save(
     identity: &Identity,
     providers: &Providers,
 ) -> Result<(), BrokerError> {
-    let device_id = identity.device_id().to_string();
-    let programs = providers
+    let programs: BTreeMap<&str, StoredProgram> = providers
         .programs()
         .map(|(kind, program)| {
             (
-                kind.as_str().to_owned(),
+                kind.as_str(),
                 StoredProgram {
                     path: program.path().to_path_buf(),
                     sha256: hex::encode(program.sha256()),
@@ -98,13 +63,7 @@ fn save(
             )
         })
         .collect();
-    let sig = identity.sign(&preimage(&device_id, &programs)?).to_string();
-    let bytes = serde_json::to_vec(&SignedPrograms {
-        device_id,
-        programs,
-        sig,
-    })?;
-    Ok(store.set_meta(PROGRAMS_KEY, &bytes)?)
+    signed_row::save(store, identity, PROGRAMS_KEY, &programs)
 }
 
 /// Partial edit of one item. An absent field keeps its stored value.

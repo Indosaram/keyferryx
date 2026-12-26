@@ -80,3 +80,45 @@ async fn an_agent_cannot_send_the_value_to_a_host_the_item_does_not_name() {
     assert!(server.received_requests().await.expect("requests").is_empty());
     harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_task_grant_covers_its_uses_and_then_the_owner_is_asked_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let mut harness = Harness::new();
+    let id = harness.item(ITEM);
+    harness
+        .broker
+        .owner_item_patch(&id, delivery(&allow(&server)))
+        .expect("set delivery");
+    keyferryx_core::service::owner::dispatch_owner(
+        &harness.broker,
+        &keyferryx_core::service::Envelope {
+            id: "grant".to_owned(),
+            method: "grant.create".to_owned(),
+            params: json!({
+                "item": ITEM,
+                "principal": "agent:cli:*",
+                "limits": { "ttl_seconds": 600, "max_uses": 2 },
+            }),
+        },
+    )
+    .await
+    .expect("create grant");
+    for _ in 0..2 {
+        harness
+            .dispatch("use.http", call(&server))
+            .await
+            .expect("covered by the grant");
+    }
+    assert!(harness.broker.owner_grants_list().expect("grants").is_empty());
+    harness
+        .approved("use.http", call(&server))
+        .await
+        .expect("asked again");
+    harness.shutdown().await;
+}

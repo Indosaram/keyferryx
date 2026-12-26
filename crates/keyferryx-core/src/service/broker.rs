@@ -356,6 +356,7 @@ pub struct Broker {
     approvals_seq: watch::Sender<u64>,
     browser_redemption: Mutex<()>,
     providers: Mutex<crate::provider::Providers>,
+    grants: Mutex<()>,
     acl_degraded: bool,
     transport_token: String,
     inflight: AtomicUsize,
@@ -407,6 +408,7 @@ impl Broker {
         let broker = Arc::new(Self {
             browser_redemption: Mutex::new(()),
             providers: Mutex::new(providers.unwrap_or_default()),
+            grants: Mutex::new(()),
             writer: Mutex::new(Some(writer)),
             home: config.home.clone(),
             identity,
@@ -706,6 +708,12 @@ impl Broker {
     ) -> Result<Zeroizing<String>, BrokerError> {
         let providers = self.providers()?.clone();
         Ok(providers.resolve(item).await?)
+    }
+
+    pub(super) fn grants_lock(&self) -> Result<MutexGuard<'_, ()>, BrokerError> {
+        self.grants
+            .lock()
+            .map_err(|_| BrokerError::Transport("grant mutex poisoned".to_owned()))
     }
 
     pub(super) fn providers(
@@ -1120,6 +1128,9 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "provider.unlock"
             | "provider.lock"
             | "provider.list"
+            | "grant.create"
+            | "grant.list"
+            | "grant.revoke"
             | "device.add"
             | "device.remove"
             | "revoke"

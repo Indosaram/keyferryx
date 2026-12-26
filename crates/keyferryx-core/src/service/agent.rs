@@ -238,7 +238,7 @@ pub(super) async fn authorize(
     principal: &Principal,
     item_id: crate::store::ItemId,
     wire: WirePurpose,
-    purpose: Purpose,
+    mut purpose: Purpose,
     reason: String,
 ) -> Result<LeaseGrant, BrokerError> {
     let decision = broker.evaluate(principal.as_str(), &item_id, &purpose)?;
@@ -256,6 +256,18 @@ pub(super) async fn authorize(
         PolicyDecision::Allow { ttl, max_uses } => (ttl, max_uses),
         PolicyDecision::Ask { ttl, max_uses, .. } => (ttl, max_uses),
     };
+    let granted = matches!(decision, PolicyDecision::Ask { .. })
+        && broker.consume_grant(principal.as_str(), &item_id, &purpose)?;
+    if granted {
+        if let Purpose::Exec {
+            program_path,
+            interpreter_approved,
+            ..
+        } = &mut purpose
+        {
+            *interpreter_approved = crate::lease::is_interpreter(program_path);
+        }
+    }
     let context = super::broker::LeaseContext {
         item_id: item_id.clone(),
         principal: principal.as_str().to_owned(),
@@ -277,6 +289,9 @@ pub(super) async fn authorize(
         exec_details: exec_approval_details(&purpose),
     };
     let outcome = match decision {
+        PolicyDecision::Ask { .. } if granted => broker
+            .issue_lease(&context, super::grants::USE_TTL, 1, Some("task_grant"))
+            .map(ApprovalOutcome::Lease)?,
         PolicyDecision::Allow { .. } => broker
             .issue_lease(&context, context.ttl, context.max_uses, None)
             .map(ApprovalOutcome::Lease)?,
@@ -612,6 +627,7 @@ async fn revoke_own(
         }
         None => {
             revoke_principal(&mut leases, principal.as_str())?;
+            broker.drop_grants(|_, scope, _| scope == principal.as_str())?;
             1
         }
     };

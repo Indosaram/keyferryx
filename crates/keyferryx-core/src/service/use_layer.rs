@@ -114,6 +114,20 @@ pub(super) fn http_delivery(item: &Item) -> Result<HttpPurpose, BrokerError> {
     )?)
 }
 
+/// Builds the operation a grant covers. Without an explicit purpose it is the item's HTTP rule.
+pub(super) fn grant_purpose(
+    broker: &Broker,
+    item: &ItemId,
+    params: &Value,
+) -> Result<crate::lease::Purpose, BrokerError> {
+    match params.get("purpose") {
+        Some(purpose) => Ok(super::broker::parse_purpose(purpose)?.1),
+        None => Ok(LeasePurpose::http(http_delivery(
+            &broker.store()?.get(item)?.item,
+        )?)?),
+    }
+}
+
 /// Handles `use.http`.
 ///
 /// # Errors

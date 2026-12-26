@@ -24,7 +24,7 @@ use crate::policy::{
     load_policy, Policy, PolicyEngine, PolicyError, PolicyIntegrityEvent, PolicyRequest,
 };
 use crate::presence::{Presence, PresenceError, PresenceMethod};
-use crate::store::{ItemId, SecretString, Store, StoreError};
+use crate::store::{ItemId, Store, StoreError};
 
 use super::capability::{self, CapabilityIntegrityEvent, CapabilityMap};
 use super::protocol::{ApprovalInfo, ApprovalKind, ApprovalOutcome, LeaseGrant, WirePurpose};
@@ -83,6 +83,10 @@ pub enum BrokerError {
     Exec(super::exec::ExecError),
     #[error(transparent)]
     Http(super::http_error::HttpError),
+    #[error(transparent)]
+    Provider(crate::provider::ProviderError),
+    #[error(transparent)]
+    Use(#[from] super::use_layer::UseError),
 }
 
 impl From<AuditError> for BrokerError {
@@ -136,6 +140,11 @@ impl From<serde_json::Error> for BrokerError {
 impl From<super::http_error::HttpError> for BrokerError {
     fn from(error: super::http_error::HttpError) -> Self {
         Self::Http(error)
+    }
+}
+impl From<crate::provider::ProviderError> for BrokerError {
+    fn from(error: crate::provider::ProviderError) -> Self {
+        Self::Provider(error)
     }
 }
 impl From<ImportError> for BrokerError {
@@ -346,6 +355,7 @@ pub struct Broker {
     pub(crate) approvals: Mutex<BTreeMap<Uuid, PendingApproval>>,
     approvals_seq: watch::Sender<u64>,
     browser_redemption: Mutex<()>,
+    providers: Mutex<crate::provider::Providers>,
     acl_degraded: bool,
     transport_token: String,
     inflight: AtomicUsize,
@@ -383,6 +393,8 @@ impl Broker {
         sync_epoch_anchor(&mut store, leases.state_epoch())?;
         let (policy, integrity) = load_policy(&store, identity.verifying_key());
         let capability_integrity = capability::load(&store, &identity).err();
+        let providers = super::provider_admin::load(&store, &identity);
+        let providers_damaged = providers.is_none();
         let audit = Audit::open(&config.home, &identity, audit_rotation_bytes())?;
         let policy_integrity = integrity;
         let acl_degraded = config
@@ -394,6 +406,7 @@ impl Broker {
         let (approvals_seq, _approvals_rx) = watch::channel(0_u64);
         let broker = Arc::new(Self {
             browser_redemption: Mutex::new(()),
+            providers: Mutex::new(providers.unwrap_or_default()),
             writer: Mutex::new(Some(writer)),
             home: config.home.clone(),
             identity,
@@ -418,6 +431,16 @@ impl Broker {
                 None,
                 None,
                 Some(event.to_string()),
+                None,
+            )?;
+        }
+        if providers_damaged {
+            broker.record(
+                Event::PolicyIntegrity,
+                "broker",
+                None,
+                None,
+                Some("provider_programs_untrusted".to_owned()),
                 None,
             )?;
         }
@@ -676,6 +699,23 @@ impl Broker {
         Ok(())
     }
 
+    /// Resolves an item's value without holding a lock while the provider answers.
+    pub(crate) async fn resolve_secret(
+        &self,
+        item: crate::store::Item,
+    ) -> Result<Zeroizing<String>, BrokerError> {
+        let providers = self.providers()?.clone();
+        Ok(providers.resolve(item).await?)
+    }
+
+    pub(super) fn providers(
+        &self,
+    ) -> Result<MutexGuard<'_, crate::provider::Providers>, BrokerError> {
+        self.providers
+            .lock()
+            .map_err(|_| BrokerError::Transport("provider mutex poisoned".to_owned()))
+    }
+
     pub(crate) fn policy_snapshot(&self) -> Result<Policy, BrokerError> {
         self.policy
             .lock()
@@ -882,7 +922,7 @@ impl Broker {
                 Some("browser".to_owned()),
                 None,
             )?;
-            Ok(secret_from(item.item.secret))
+            Ok(crate::provider::built_in_secret(item.item)?)
         })();
         result.map_err(|_: BrokerError| {
             if let Err(error) = self.record_denied(
@@ -1061,10 +1101,6 @@ pub(crate) fn presence_error_code(error: &PresenceError) -> &'static str {
     }
 }
 
-pub(crate) fn secret_from(value: SecretString) -> Zeroizing<String> {
-    Zeroizing::new(String::from(value.expose_secret()))
-}
-
 pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
     matches!(
         method,
@@ -1077,6 +1113,13 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "item.add"
             | "item.update"
             | "item.delete"
+            | "item.patch"
+            | "item.settings"
+            | "provider.connect"
+            | "provider.disconnect"
+            | "provider.unlock"
+            | "provider.lock"
+            | "provider.list"
             | "device.add"
             | "device.remove"
             | "revoke"

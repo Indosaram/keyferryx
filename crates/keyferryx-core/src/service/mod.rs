@@ -12,9 +12,11 @@ pub mod http_response;
 pub mod identity_broker;
 pub mod owner;
 pub mod protocol;
+pub mod provider_admin;
 pub mod redact;
 pub mod server;
 pub mod transport;
+pub mod use_layer;
 
 pub use agent::AgentMethod;
 pub use broker::{
@@ -52,6 +54,8 @@ pub fn error_code(error: &BrokerError) -> &'static str {
         BrokerError::Json(_) => "BAD_REQUEST",
         BrokerError::Exec(error) => error.code(),
         BrokerError::Http(error) => http_error::error_code(error),
+        BrokerError::Provider(error) => error.code(),
+        BrokerError::Use(error) => error.code(),
     }
 }
 

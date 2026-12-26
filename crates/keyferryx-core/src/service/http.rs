@@ -15,7 +15,7 @@ use url::Url;
 use crate::lease::{verify as verify_lease, Lease, LeaseStateStore, Purpose};
 use crate::store::ItemId;
 
-use super::broker::{now_secs, secret_from, Broker, BrokerError};
+use super::broker::{now_secs, Broker, BrokerError};
 use super::http_error::{deny, HttpError};
 use super::http_policy::{
     check_headers, decode_lease_payload, header_value, is_redirect, origin, parse_method,
@@ -100,7 +100,7 @@ pub(crate) async fn execute(
 
     let stored = broker.store()?.get(&item_id)?;
     let title = stored.item.title.clone();
-    let secret = secret_from(stored.item.secret);
+    let secret = broker.resolve_secret(stored.item).await?;
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)

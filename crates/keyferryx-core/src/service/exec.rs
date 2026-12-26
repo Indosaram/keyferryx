@@ -17,7 +17,7 @@ use crate::lease::{
     hash_executable, is_interpreter, render_argv, verify as verify_lease, verify_readonly, Purpose,
 };
 
-use super::broker::{now_secs, secret_from, Broker};
+use super::broker::{now_secs, Broker};
 use super::redact::redact;
 
 /// Maximum bytes captured from each output stream.
@@ -56,6 +56,8 @@ pub enum ExecError {
     Spawn(std::io::Error),
     #[error("the pinned program timed out")]
     Timeout,
+    #[error(transparent)]
+    Provider(crate::provider::ProviderError),
 }
 
 impl ExecError {
@@ -77,6 +79,7 @@ impl ExecError {
             Self::Audit(_) => "AUDIT_FAILED",
             Self::Spawn(_) => "SPAWN_FAILED",
             Self::Timeout => "EXEC_TIMEOUT",
+            Self::Provider(error) => error.code(),
         }
     }
 }
@@ -241,10 +244,16 @@ async fn run(broker: &Arc<Broker>, request: &ExecRequest<'_>) -> Result<ExecResu
     let item_id = crate::store::ItemId::try_from(pending.item_id.to_string())
         .map_err(|_| ExecError::InvalidArgs("invalid item id".to_owned()))?;
     let item = store.get(&item_id)?;
-    let secret = secret_from(item.item.secret);
     let title = item.item.title.clone();
     drop(leases);
     drop(store);
+    let secret = broker
+        .resolve_secret(item.item)
+        .await
+        .map_err(|error| match error {
+            super::broker::BrokerError::Provider(error) => ExecError::Provider(error),
+            other => ExecError::Broker(other.to_string()),
+        })?;
 
     let mut command = Command::new(&canonical);
     command

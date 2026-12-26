@@ -17,8 +17,7 @@ use crate::lease::{
 use crate::policy::PolicyDecision;
 
 use super::broker::{
-    is_forbidden_agent_method, now_secs, parse_item_id, parse_purpose, secret_from, Broker,
-    BrokerError,
+    is_forbidden_agent_method, now_secs, parse_item_id, parse_purpose, Broker, BrokerError,
 };
 use super::protocol::{
     ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, LeaseGrant, LeaseStatus,
@@ -38,6 +37,8 @@ pub enum AgentMethod {
     RequestLease,
     Exec,
     HttpRequest,
+    UseHttp,
+    UseRun,
     BrowserFill,
     LeaseStatus,
     RevokeOwn,
@@ -61,6 +62,8 @@ impl AgentMethod {
             "lease_status" => Self::LeaseStatus,
             "revoke_own" => Self::RevokeOwn,
             "http_request" => Self::HttpRequest,
+            "use.http" => Self::UseHttp,
+            "use.run" => Self::UseRun,
             "browser_fill" => Self::BrowserFill,
             _ if is_forbidden_agent_method(method) => Self::Forbidden,
             _ => Self::Unknown,
@@ -88,6 +91,8 @@ pub async fn dispatch(
         AgentMethod::HttpRequest => {
             super::http::execute(broker, principal.as_str(), &request.params).await
         }
+        AgentMethod::UseHttp => super::use_layer::http(broker, principal, &request.params).await,
+        AgentMethod::UseRun => super::use_layer::run(broker, principal, &request.params).await,
         AgentMethod::BrowserFill => browser_fill(broker, principal, &request.params).await,
         AgentMethod::LeaseStatus => lease_status(broker, principal, &request.params).await,
         AgentMethod::RevokeOwn => revoke_own(broker, principal, &request.params).await,
@@ -131,6 +136,9 @@ async fn hello(
         "agent.register",
         "request_lease",
         "exec",
+        "http_request",
+        "use.http",
+        "use.run",
         "lease_status",
         "revoke_own",
     ];
@@ -220,6 +228,19 @@ async fn request_lease(
         .and_then(Value::as_str)
         .unwrap_or("agent request")
         .to_owned();
+    let grant = authorize(broker, principal, item_id, wire, purpose, reason).await?;
+    Ok(serde_json::to_value(grant)?)
+}
+
+/// Applies policy, asks the owner when policy says so, and issues one lease.
+pub(super) async fn authorize(
+    broker: &Arc<Broker>,
+    principal: &Principal,
+    item_id: crate::store::ItemId,
+    wire: WirePurpose,
+    purpose: Purpose,
+    reason: String,
+) -> Result<LeaseGrant, BrokerError> {
     let decision = broker.evaluate(principal.as_str(), &item_id, &purpose)?;
     let (ttl, max_uses) = match decision {
         PolicyDecision::Deny { .. } => {
@@ -263,7 +284,7 @@ async fn request_lease(
         PolicyDecision::Deny { .. } => return Err(BrokerError::Denied),
     };
     match outcome {
-        ApprovalOutcome::Lease(grant) => Ok(serde_json::to_value(grant)?),
+        ApprovalOutcome::Lease(grant) => Ok(grant),
         ApprovalOutcome::Rejected { timeout } => Err(BrokerError::Rejected { timeout }),
         ApprovalOutcome::Register { .. } => {
             Err(BrokerError::Transport("wrong approval outcome".into()))
@@ -497,7 +518,7 @@ async fn browser_fill(
     let secret = if handler.redeems_browser_fill_lease() {
         zeroize::Zeroizing::new(String::new())
     } else {
-        secret_from(stored.item.secret)
+        broker.resolve_secret(stored.item.clone()).await?
     };
     let title = stored.item.title.clone();
     let username = stored

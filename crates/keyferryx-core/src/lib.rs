@@ -20,4 +20,6 @@ pub mod lease;
 
 pub mod policy;
 
+pub mod provider;
+
 pub mod service;

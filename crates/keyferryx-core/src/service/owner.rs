@@ -24,7 +24,7 @@ use crate::presence::{PresenceError, PresenceMethod};
 use crate::store::{Item, ItemId, ItemKind, SecretString};
 
 use super::agent::resolve_approval;
-use super::broker::{confirmation_method, secret_from, Broker, BrokerError, LeaseContext};
+use super::broker::{confirmation_method, Broker, BrokerError, LeaseContext};
 use super::protocol::{
     ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, ItemSummary, LeaseGrant,
     Reply,
@@ -233,9 +233,22 @@ impl Broker {
     /// # Errors
     /// Returns presence, store or audit failures.
     pub fn owner_item_add(&self, input: &ItemInput) -> Result<ItemId, BrokerError> {
-        self.confirm_owner("add vault item")?;
+        self.owner_item_add_with(input, super::provider_admin::ItemPatch::default())
+    }
+
+    /// Adds one item together with its link and delivery settings, under one presence check.
+    ///
+    /// # Errors
+    /// Returns validation, presence, store or audit failures.
+    pub fn owner_item_add_with(
+        &self,
+        input: &ItemInput,
+        settings: super::provider_admin::ItemPatch,
+    ) -> Result<ItemId, BrokerError> {
         let id = input.id.clone().unwrap_or_default();
-        let item = build_item(id.clone(), input);
+        let mut item = build_item(id.clone(), input);
+        settings.apply(&mut item)?;
+        self.confirm_owner("add vault item")?;
         let mut store = self.store()?;
         if input.id.is_some() && store.get(&id).is_ok() {
             return Err(BrokerError::Store(crate::store::StoreError::AlreadyExists));
@@ -262,8 +275,14 @@ impl Broker {
             .id
             .clone()
             .ok_or_else(|| BrokerError::BadRequest("item id is required".to_owned()))?;
-        let item = build_item(id.clone(), input);
+        let mut item = build_item(id.clone(), input);
         let mut store = self.store()?;
+        // This input cannot express link or delivery settings, so it must not erase them.
+        for (name, value) in store.get(&id)?.item.fields {
+            if name.starts_with("kfx.") {
+                item.fields.insert(name, value);
+            }
+        }
         store.update(&item)?;
         self.record(Event::ItemUpdated, "owner", Some(id), None, None, None)?;
         Ok(())
@@ -304,7 +323,7 @@ impl Broker {
             Some("reveal".to_owned()),
             Some(confirmation_method(method).to_owned()),
         )?;
-        Ok(secret_from(item.item.secret))
+        Ok(crate::provider::built_in_secret(item.item)?)
     }
 
     /// Imports external vault records after broker-side presence confirmation.
@@ -679,7 +698,7 @@ impl Broker {
         self.issue_lease(&context, ttl, max_uses, Some(confirmation_method(method)))
     }
 
-    fn confirm_owner(&self, reason: &str) -> Result<PresenceMethod, BrokerError> {
+    pub(super) fn confirm_owner(&self, reason: &str) -> Result<PresenceMethod, BrokerError> {
         match self.presence.confirm(reason, self.config.presence_timeout) {
             Ok(method) => Ok(method),
             Err(error) => {
@@ -758,7 +777,47 @@ pub async fn dispatch_owner(
         }
         "item.add" => {
             let input = parse_item(params)?;
-            Ok(json!({ "id": broker.owner_item_add(&input)? }))
+            let settings = match params.get("settings") {
+                Some(settings) => serde_json::from_value(json!({ "settings": settings }))?,
+                None => super::provider_admin::ItemPatch::default(),
+            };
+            Ok(json!({ "id": broker.owner_item_add_with(&input, settings)? }))
+        }
+        "item.patch" => {
+            let id = parse_item_id_value(params)?;
+            let patch = params
+                .get("patch")
+                .ok_or_else(|| BrokerError::BadRequest("patch is required".into()))?;
+            broker.owner_item_patch(&id, serde_json::from_value(patch.clone())?)?;
+            Ok(json!({ "ok": true }))
+        }
+        "item.settings" => broker.owner_item_settings(&parse_item_id_value(params)?),
+        "provider.list" => broker.owner_provider_list(),
+        "provider.connect" => {
+            let path = params.get("path").and_then(Value::as_str);
+            broker.owner_provider_connect(
+                parse_provider(params)?,
+                path.map(std::path::Path::new),
+            )?;
+            Ok(json!({ "ok": true }))
+        }
+        "provider.disconnect" => {
+            broker.owner_provider_disconnect(parse_provider(params)?)?;
+            Ok(json!({ "ok": true }))
+        }
+        "provider.unlock" => {
+            let password = params
+                .get("password")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrokerError::BadRequest("password is required".into()))?;
+            broker
+                .owner_provider_unlock(Zeroizing::new(password.to_owned()))
+                .await?;
+            Ok(json!({ "ok": true }))
+        }
+        "provider.lock" => {
+            broker.owner_provider_lock()?;
+            Ok(json!({ "ok": true }))
         }
         "item.update" => {
             let input = parse_item(params)?;
@@ -936,6 +995,14 @@ fn parse_item_id_value(params: &Value) -> Result<ItemId, BrokerError> {
         .and_then(Value::as_str)
         .ok_or_else(|| BrokerError::BadRequest("id is required".into()))?;
     ItemId::try_from(text.to_owned()).map_err(|_| BrokerError::BadRequest("invalid item id".into()))
+}
+
+fn parse_provider(params: &Value) -> Result<crate::provider::ProviderKind, BrokerError> {
+    params
+        .get("provider")
+        .and_then(Value::as_str)
+        .and_then(crate::provider::ProviderKind::parse)
+        .ok_or_else(|| BrokerError::BadRequest("unknown provider".into()))
 }
 
 fn parse_item(params: &Value) -> Result<ItemInput, BrokerError> {

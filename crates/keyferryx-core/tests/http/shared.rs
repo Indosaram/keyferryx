@@ -89,10 +89,35 @@ impl Harness {
     }
 
     pub(crate) async fn lease(&mut self, item_id: &ItemId, host_allow: Vec<String>) -> String {
+        let reply = self
+            .approved(
+                "request_lease",
+                json!({
+                    "item": item_id.to_string(),
+                    "purpose": {
+                        "kind": "http",
+                        "host_allow": host_allow,
+                        "header_name": HEADER,
+                    },
+                    "reason": "http test",
+                }),
+            )
+            .await
+            .expect("lease request");
+        reply["token"].as_str().expect("lease token").to_owned()
+    }
+
+    /// Dispatches one agent request while the owner approves the request it raises.
+    pub(crate) async fn approved(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, keyferryx_core::service::BrokerError> {
+        let mut changes = self.broker.subscribe_approvals();
         let approver = tokio::spawn({
             let broker = Arc::clone(&self.broker);
             async move {
-                for _ in 0..200 {
+                loop {
                     let approvals = broker.owner_approvals_list().expect("list approvals");
                     if let Some(approval) = approvals.first() {
                         broker
@@ -101,47 +126,33 @@ impl Harness {
                             .expect("decide approval");
                         return;
                     }
-                    tokio::task::yield_now().await;
+                    changes.changed().await.expect("broker is running");
                 }
-                panic!("approval never became pending");
             }
         });
-        let envelope = Envelope {
-            id: "lease".to_owned(),
-            method: "request_lease".to_owned(),
-            params: json!({
-                "item": item_id.to_string(),
-                "purpose": {
-                    "kind": "http",
-                    "host_allow": host_allow,
-                    "header_name": HEADER,
-                },
-                "reason": "http test",
-            }),
-        };
-        let reply = timeout(
-            STEP,
-            keyferryx_core::service::agent::dispatch(
-                &self.broker,
-                &mut self.principal,
-                &envelope,
-                None,
-            ),
-        )
-        .await
-        .expect("lease within bound")
-        .expect("lease request");
-        approver.await.expect("approver task");
-        reply["token"].as_str().expect("lease token").to_owned()
+        let reply = self.dispatch(method, params).await;
+        timeout(STEP, approver)
+            .await
+            .expect("approval within bound")
+            .expect("approver task");
+        reply
     }
 
     pub(crate) async fn request(
         &mut self,
         params: Value,
     ) -> Result<Value, keyferryx_core::service::BrokerError> {
+        self.dispatch("http_request", params).await
+    }
+
+    pub(crate) async fn dispatch(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, keyferryx_core::service::BrokerError> {
         let envelope = Envelope {
             id: "http".to_owned(),
-            method: "http_request".to_owned(),
+            method: method.to_owned(),
             params,
         };
         timeout(
@@ -154,7 +165,7 @@ impl Harness {
             ),
         )
         .await
-        .expect("http within bound")
+        .expect("reply within bound")
     }
 
     pub(crate) fn deny_events(&self) -> usize {

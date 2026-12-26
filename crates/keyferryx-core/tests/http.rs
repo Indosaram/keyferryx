@@ -6,3 +6,5 @@ mod allowed;
 mod refused;
 #[path = "http/shared.rs"]
 mod shared;
+#[path = "http/use_http.rs"]
+mod use_http;

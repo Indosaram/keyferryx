@@ -11,6 +11,7 @@ use keyferryx_core::lease::{decode_verified, Purpose};
 use keyferryx_core::policy::{load_policy, PolicyDecision, PolicyPurposeKind, PolicyRequest};
 use keyferryx_core::presence::{Presence, PresenceError, PresenceMethod};
 use keyferryx_core::service::agent;
+use keyferryx_core::service::grants::GrantLimits;
 use keyferryx_core::service::owner::{dispatch_owner, ItemInput};
 use keyferryx_core::service::{
     approval_request_digest, Broker, BrokerConfig, BrokerError, Envelope, Principal,
@@ -21,6 +22,7 @@ use keyferryx_core::store::{
     StoreError, SyncRecord, UnixSeconds,
 };
 use serde_json::json;
+use sha2::Digest as _;
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -51,7 +53,7 @@ impl Presence for CountingPresence {
             .lock()
             .expect("presence lock")
             .pop_front()
-            .unwrap_or_else(|| Err(PresenceError::Denied))
+            .unwrap_or(Err(PresenceError::Denied))
     }
 }
 
@@ -460,10 +462,7 @@ async fn owner_decide_attested_rejects_tampered_fields_wrong_digest_revoked_and_
         .expect("approved");
     let token = grant["token"].as_str().expect("token");
     let store = harness.broker.store_for_test().expect("store");
-    let leases = harness
-        .broker
-        .lease_state_for_test(&store)
-        .expect("leases");
+    let leases = harness.broker.lease_state_for_test(&store).expect("leases");
     let verified = decode_verified(token, &leases).expect("verify");
     assert_eq!(verified.expires_at - verified.issued_at, 600);
 
@@ -585,7 +584,10 @@ async fn owner_item_versions_resolve_one_and_both_and_restore() {
             .owner_item_resolve(&id_one, keep_one_rev, ResolveMode::One),
         Err(BrokerError::Presence(PresenceError::Denied))
     ));
-    assert_eq!(harness.broker.owner_item_versions(&id_one).unwrap().len(), 2);
+    assert_eq!(
+        harness.broker.owner_item_versions(&id_one).unwrap().len(),
+        2
+    );
 
     // `owner_item_resolve(..., ResolveMode::One)` via `dispatch_owner` keeps only the chosen rev.
     let resolved_one = dispatch_owner(
@@ -622,8 +624,14 @@ async fn owner_item_versions_resolve_one_and_both_and_restore() {
     assert_eq!(outcome_both.kept_id, id_both);
     assert_eq!(outcome_both.created_ids.len(), 1);
     let split_id = outcome_both.created_ids[0].clone();
-    assert_eq!(harness.broker.owner_item_versions(&id_both).unwrap().len(), 1);
-    assert_eq!(harness.broker.owner_item_versions(&split_id).unwrap().len(), 1);
+    assert_eq!(
+        harness.broker.owner_item_versions(&id_both).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        harness.broker.owner_item_versions(&split_id).unwrap().len(),
+        1
+    );
 
     // Delete `id_both` via a higher-version legacy tombstone and verify `owner_item_restore`.
     let mut legacy_tomb = SyncRecord {
@@ -704,7 +712,8 @@ async fn owner_item_versions_resolve_one_and_both_and_restore() {
 }
 
 #[tokio::test]
-async fn apply_synced_policy_resigns_updates_live_policy_audits_and_unreachable_via_dispatch_owner() {
+async fn apply_synced_policy_resigns_updates_live_policy_audits_and_unreachable_via_dispatch_owner()
+{
     // Given a broker whose presence always denies (proving zero presence calls).
     let harness = TestBroker::start(std::iter::empty());
     let active_peer = new_peer();
@@ -872,10 +881,7 @@ async fn broker_merge_apply_audits_when_heads_exceed_sixteen() {
             tombstone_signature: None,
         };
         incoming.seal(&peer);
-        harness
-            .broker
-            .merge_apply(&incoming)
-            .expect("merge branch");
+        harness.broker.merge_apply(&incoming).expect("merge branch");
     }
 
     // Heads are capped at 16 and an audit entry records the trim.
@@ -885,4 +891,141 @@ async fn broker_merge_apply_audits_when_heads_exceed_sixteen() {
     assert!(audit.iter().any(|line| line.contains("item_heads_capped")));
     harness.broker.owner_audit_verify().unwrap();
     harness.broker.shutdown().await.unwrap();
+}
+
+fn resign(signer: &Identity, mut attestation: RemoteAttestation) -> RemoteAttestation {
+    attestation.signature = signer.sign(&attestation.preimage()).to_bytes().to_vec();
+    attestation
+}
+
+/// Starts one agent request and returns it once the owner can see it.
+async fn ask(
+    broker: &Arc<Broker>,
+    method: &str,
+    params: serde_json::Value,
+) -> (
+    tokio::task::JoinHandle<Result<serde_json::Value, BrokerError>>,
+    keyferryx_core::service::protocol::ApprovalInfo,
+) {
+    let mut watch = broker.subscribe_approvals();
+    let task = tokio::spawn({
+        let broker = Arc::clone(broker);
+        let request = Envelope {
+            id: "ask".to_owned(),
+            method: method.to_owned(),
+            params,
+        };
+        async move { agent::dispatch(&broker, &mut Principal::Anonymous, &request, None).await }
+    });
+    let info = wait_for_pending_approval(broker, &mut watch).await;
+    (task, info)
+}
+
+#[tokio::test]
+async fn an_accepted_approver_registers_a_needed_secret_until_it_is_removed() {
+    // Given a phone whose key the owner accepted after presence.
+    let harness = TestBroker::start([Ok(PresenceMethod::Scripted)]);
+    let phone = new_peer();
+    let phone_id = phone.device_id().to_string();
+    let broker = &harness.broker;
+    broker
+        .owner_approver_add(&phone_id, "Phone", phone.verifying_key().to_bytes())
+        .expect("accept phone");
+    assert_eq!(harness.presence.calls(), 1);
+    let need = json!({ "title": "Deploy token", "item_kind": "api_key", "reason": "deploy" });
+    let item = json!({
+        "item": { "kind": "api_key", "title": "Deploy token", "secret": "CANARY-phone" }
+    })
+    .to_string();
+
+    // When the item text differs from the signed one, then nothing is registered.
+    let (task, info) = ask(broker, "need", need).await;
+    let digest = approval_request_digest(&info);
+    let mut signed = RemoteAttestation::sign(&phone, info.id, digest, false, None);
+    signed.item_digest = Some(sha2::Sha256::digest(item.as_bytes()).into());
+    let signed = resign(&phone, signed);
+    assert!(matches!(
+        broker.owner_need_fulfill_attested(info.id, &item.replace("CANARY", "OTHER"), &signed),
+        Err(BrokerError::Denied)
+    ));
+    assert!(broker.owner_items_list().expect("items").is_empty());
+
+    // When it is the signed text, then the agent gets the item without its value.
+    let id = broker
+        .owner_need_fulfill_attested(info.id, &item, &signed)
+        .expect("register from phone");
+    let reply = timeout(STEP, task)
+        .await
+        .expect("finished")
+        .expect("join")
+        .expect("need answered");
+    assert_eq!(reply["item"], json!(id));
+    assert!(!reply.to_string().contains("CANARY"));
+
+    // And a removed phone can no longer answer.
+    assert!(broker.owner_approver_remove(&phone_id).expect("remove"));
+    let other = json!({ "title": "Another", "item_kind": "api_key", "reason": "deploy" });
+    let (task, info) = ask(broker, "need", other).await;
+    let digest = approval_request_digest(&info);
+    let mut late = RemoteAttestation::sign(&phone, info.id, digest, false, None);
+    late.item_digest = Some(sha2::Sha256::digest(item.as_bytes()).into());
+    assert!(matches!(
+        broker.owner_need_fulfill_attested(info.id, &item, &resign(&phone, late)),
+        Err(BrokerError::Unauthorized)
+    ));
+    task.abort();
+    assert_eq!(harness.presence.calls(), 1);
+}
+
+#[tokio::test]
+async fn an_approver_repeat_limit_is_covered_by_its_signature() {
+    let harness = TestBroker::start([Ok(PresenceMethod::Scripted), Ok(PresenceMethod::Scripted)]);
+    let phone = new_peer();
+    let broker = &harness.broker;
+    broker
+        .owner_approver_add(
+            &phone.device_id().to_string(),
+            "Phone",
+            phone.verifying_key().to_bytes(),
+        )
+        .expect("accept phone");
+    let item_id = harness.seed_item("api", "CANARY-grant").to_string();
+    let lease = json!({
+        "item": item_id,
+        "reason": "call api",
+        "purpose": {
+            "kind": "http",
+            "host_allow": ["api.example.test"],
+            "header_name": "authorization"
+        }
+    });
+    let (task, info) = ask(broker, "request_lease", lease).await;
+    let digest = approval_request_digest(&info);
+    let mut signed = RemoteAttestation::sign(&phone, info.id, digest, false, None);
+    signed.grant = Some(GrantLimits {
+        ttl_seconds: 600,
+        max_uses: 5,
+    });
+    let signed = resign(&phone, signed);
+    let mut widened = signed.clone();
+    widened.grant = Some(GrantLimits {
+        ttl_seconds: 600,
+        max_uses: 500,
+    });
+    assert!(matches!(
+        broker.owner_decide_attested(info.id, digest, &widened).await,
+        Err(BrokerError::Unauthorized)
+    ));
+    broker
+        .owner_decide_attested(info.id, digest, &signed)
+        .await
+        .expect("signed limits approve");
+    timeout(STEP, task)
+        .await
+        .expect("finished")
+        .expect("join")
+        .expect("lease issued");
+    let grants = broker.owner_grants_list().expect("grants");
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].uses_left, 5);
 }

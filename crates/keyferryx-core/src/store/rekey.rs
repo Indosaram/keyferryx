@@ -76,9 +76,8 @@ impl Store<'_> {
         }
         let mut resealed_restorable = Vec::new();
         {
-            let mut statement = transaction.prepare(
-                "SELECT key, value FROM meta WHERE key LIKE ?1 ORDER BY key",
-            )?;
+            let mut statement = transaction
+                .prepare("SELECT key, value FROM meta WHERE key LIKE ?1 ORDER BY key")?;
             let pattern = format!("{RESTORABLE_KEY_PREFIX}%");
             let rows = statement.query_map([pattern], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))

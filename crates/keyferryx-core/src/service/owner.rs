@@ -30,7 +30,7 @@ use super::agent::resolve_approval;
 use super::broker::{confirmation_method, Broker, BrokerError, LeaseContext};
 use super::grants::GrantLimits;
 use super::protocol::{
-    approval_request_digest, ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody,
+    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody,
     ItemSummary, LeaseGrant, RemoteAttestation, Reply,
 };
 
@@ -224,16 +224,11 @@ impl Broker {
                 "a needed secret is registered with need.fulfill".to_owned(),
             ));
         }
-        let expected_digest = approval_request_digest(&info);
-        let digest_ok = attestation.approval_id == approval_id
-            && bool::from(request_digest.as_slice().ct_eq(expected_digest.as_slice()))
-            && bool::from(
-                attestation
-                    .request_digest
-                    .as_slice()
-                    .ct_eq(expected_digest.as_slice()),
-            );
-        if !digest_ok {
+        if !bool::from(
+            request_digest
+                .as_slice()
+                .ct_eq(attestation.request_digest.as_slice()),
+        ) {
             self.record_denied(
                 Event::Rejected,
                 &info.principal,
@@ -243,45 +238,29 @@ impl Broker {
             )?;
             return Err(BrokerError::Denied);
         }
-
-        let verified = (|| -> Result<(), BrokerError> {
-            let signer_id = attestation
-                .signer_device_id
-                .parse::<DeviceId>()
-                .map_err(|_| BrokerError::Unauthorized)?;
-            if signer_id == self.device_id() {
-                return Err(BrokerError::Unauthorized);
-            }
-            let store = self.store()?;
-            let device = store
-                .get_device(signer_id)?
-                .filter(|device| device.revoked_at.is_none())
-                .ok_or(BrokerError::Unauthorized)?;
-            let key = ed25519_dalek::VerifyingKey::from_bytes(&device.ed25519_pub)
-                .map_err(|_| BrokerError::Unauthorized)?;
-            let signature = ed25519_dalek::Signature::from_slice(&attestation.signature)
-                .map_err(|_| BrokerError::Unauthorized)?;
-            key.verify_strict(&attestation.preimage(), &signature)
-                .map_err(|_| BrokerError::Unauthorized)
-        })();
-        if let Err(error) = verified {
-            self.record_denied(
-                Event::Rejected,
-                &info.principal,
-                info.item_id.clone(),
-                None,
-                "attestation_signature_invalid",
-            )?;
-            return Err(error);
-        }
+        self.verify_attestation(&info, attestation)?;
 
         if let Some(ttl_secs) = attestation.ttl {
             crate::lease::Lease::validate_ttl(ttl_secs)?;
+        }
+        if let Some(limits) = attestation.grant {
+            super::grants::validate(&info.principal, limits)?;
         }
 
         let pending = self
             .take_pending(approval_id)?
             .ok_or_else(|| BrokerError::BadRequest("unknown approval".to_owned()))?;
+        if let (Some(limits), Some(context)) = (attestation.grant, &pending.context) {
+            if let Err(error) = self.add_grant(
+                &context.principal,
+                &context.item_id,
+                context.purpose.clone(),
+                limits,
+            ) {
+                let _ = pending.reply.send(Err(BrokerError::Denied));
+                return Err(error);
+            }
+        }
         let outcome = match self.resolve_approved(
             pending.context,
             &pending.info,
@@ -418,22 +397,43 @@ impl Broker {
         input: &ItemInput,
         settings: super::provider_admin::ItemPatch,
     ) -> Result<ItemId, BrokerError> {
-        let id = input.id.clone().unwrap_or_default();
-        let mut item = build_item(id.clone(), input);
+        let mut item = build_item(input.id.clone().unwrap_or_default(), input);
         settings.apply(&mut item)?;
-        self.confirm_owner("add vault item")?;
+        let method = self.confirm_owner("add vault item")?;
+        self.store_new_item(input, &item, method)
+    }
+
+    /// Adds one item whose owner decision has already been verified.
+    pub(super) fn add_confirmed(
+        &self,
+        input: &ItemInput,
+        settings: super::provider_admin::ItemPatch,
+        method: PresenceMethod,
+    ) -> Result<ItemId, BrokerError> {
+        let mut item = build_item(input.id.clone().unwrap_or_default(), input);
+        settings.apply(&mut item)?;
+        self.store_new_item(input, &item, method)
+    }
+
+    fn store_new_item(
+        &self,
+        input: &ItemInput,
+        item: &Item,
+        method: PresenceMethod,
+    ) -> Result<ItemId, BrokerError> {
+        let id = item.id.clone();
         let mut store = self.store()?;
         if input.id.is_some() && store.get(&id).is_ok() {
             return Err(BrokerError::Store(crate::store::StoreError::AlreadyExists));
         }
-        store.add(&item)?;
+        store.add(item)?;
         self.record(
             Event::ItemAdded,
             "owner",
             Some(id.clone()),
             None,
             None,
-            None,
+            Some(confirmation_method(method).to_owned()),
         )?;
         Ok(id)
     }
@@ -1117,16 +1117,21 @@ pub async fn dispatch_owner(
         }
         "need.fulfill" => {
             let approval_id = parse_uuid(params, "approval_id")?;
-            let provided = match (params.get("item_id"), params.get("item")) {
-                (Some(id), None) => ProvidedItem::Existing(super::broker::parse_item_id(id)?),
-                (None, Some(item)) => ProvidedItem::New(Box::new(parse_new_item(item)?)),
-                _ => {
-                    return Err(BrokerError::BadRequest(
-                        "exactly one of item_id and item is required".into(),
-                    ))
-                }
-            };
+            let provided = parse_provided(params)?;
             Ok(json!({ "id": broker.owner_need_fulfill(approval_id, provided)? }))
+        }
+        "approver.list" => Ok(serde_json::to_value(broker.owner_approvers_list()?)?),
+        "approver.add" => {
+            let new: NewApprover = serde_json::from_value(params.clone())?;
+            broker.owner_approver_add(&new.id, &new.label, new.ed25519_pub)?;
+            Ok(json!({ "ok": true }))
+        }
+        "approver.remove" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| BrokerError::BadRequest("id is required".into()))?;
+            Ok(json!({ "removed": broker.owner_approver_remove(id)? }))
         }
         "item.patch" => {
             let id = parse_item_id_value(params)?;
@@ -1209,7 +1214,11 @@ pub async fn dispatch_owner(
             let mode = match params.get("mode").and_then(Value::as_str) {
                 Some("one") => ResolveMode::One,
                 Some("both") => ResolveMode::Both,
-                _ => return Err(BrokerError::BadRequest("mode must be 'one' or 'both'".into())),
+                _ => {
+                    return Err(BrokerError::BadRequest(
+                        "mode must be 'one' or 'both'".into(),
+                    ))
+                }
             };
             Ok(serde_json::to_value(
                 broker.owner_item_resolve(&id, rev, mode)?,
@@ -1398,6 +1407,26 @@ fn parse_provider(params: &Value) -> Result<crate::provider::ProviderKind, Broke
         .and_then(Value::as_str)
         .and_then(crate::provider::ProviderKind::parse)
         .ok_or_else(|| BrokerError::BadRequest("unknown provider".into()))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewApprover {
+    id: String,
+    label: String,
+    #[serde(with = "crate::store::b64_32")]
+    ed25519_pub: [u8; 32],
+}
+
+/// Reads the item that answers a needed secret: a new one or the id of an existing one.
+pub(super) fn parse_provided(params: &Value) -> Result<ProvidedItem, BrokerError> {
+    match (params.get("item_id"), params.get("item")) {
+        (Some(id), None) => Ok(ProvidedItem::Existing(super::broker::parse_item_id(id)?)),
+        (None, Some(item)) => Ok(ProvidedItem::New(Box::new(parse_new_item(item)?))),
+        _ => Err(BrokerError::BadRequest(
+            "exactly one of item_id and item is required".into(),
+        )),
+    }
 }
 
 fn parse_new_item(

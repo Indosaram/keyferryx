@@ -73,9 +73,8 @@ impl SyncRecord {
     #[must_use]
     pub fn tombstone_preimage(&self) -> Option<Vec<u8>> {
         let tombstone_blob = self.tombstone_blob.as_deref()?;
-        let mut bytes = Vec::with_capacity(
-            TOMBSTONE_SIGNATURE_DOMAIN.len() + self.id.to_string().len() + 64,
-        );
+        let mut bytes =
+            Vec::with_capacity(TOMBSTONE_SIGNATURE_DOMAIN.len() + self.id.to_string().len() + 64);
         bytes.extend_from_slice(TOMBSTONE_SIGNATURE_DOMAIN);
         bytes.extend_from_slice(self.id.to_string().as_bytes());
         bytes.push(0);
@@ -333,8 +332,7 @@ impl Store<'_> {
             if !local_row.deleted {
                 let blob = local_row.blob.as_deref().ok_or(StoreError::Integrity)?;
                 let payload = codec::unseal_payload(&incoming.id, blob, self.identity)?;
-                let (local_state, _) =
-                    decode_local_live(&local_row, &local_writer, payload)?;
+                let (local_state, _) = decode_local_live(&local_row, &local_writer, payload)?;
                 restorable_heads.extend(
                     local_state
                         .heads

@@ -277,6 +277,16 @@ pub struct RemoteAttestation {
     pub interpreter_approved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<i64>,
+    /// Lets the same agent repeat the approved use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<super::grants::GrantLimits>,
+    /// SHA-256 of the item text registered for a needed secret.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::store::b64_32_opt"
+    )]
+    pub item_digest: Option<[u8; 32]>,
     pub signer_device_id: String,
     #[serde(with = "crate::store::b64_vec")]
     pub signature: Vec<u8>,
@@ -300,6 +310,17 @@ impl RemoteAttestation {
                 bytes.extend_from_slice(&seconds.to_be_bytes());
             }
         }
+        // Appended only when present, after the fixed-width fields and before the 36-byte id, so
+        // approvals without them keep their original bytes.
+        if let Some(limits) = self.grant {
+            bytes.extend_from_slice(b"grant");
+            bytes.extend_from_slice(&limits.ttl_seconds.to_be_bytes());
+            bytes.extend_from_slice(&limits.max_uses.to_be_bytes());
+        }
+        if let Some(digest) = self.item_digest {
+            bytes.extend_from_slice(b"item");
+            bytes.extend_from_slice(&digest);
+        }
         bytes.extend_from_slice(self.signer_device_id.as_bytes());
         bytes
     }
@@ -318,6 +339,8 @@ impl RemoteAttestation {
             request_digest,
             interpreter_approved,
             ttl,
+            grant: None,
+            item_digest: None,
             signer_device_id: signer.device_id().to_string(),
             signature: Vec::new(),
         };

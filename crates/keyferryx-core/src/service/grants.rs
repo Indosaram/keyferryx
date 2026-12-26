@@ -18,7 +18,7 @@ const GRANTS_KEY: &str = "task_grants";
 pub(super) const USE_TTL: Duration = Duration::from_secs(60);
 
 /// How long and how often an approval may be reused.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrantLimits {
     /// Lifetime in seconds.
@@ -230,7 +230,7 @@ impl Broker {
     }
 }
 
-fn validate(principal: &str, limits: GrantLimits) -> Result<(), BrokerError> {
+pub(super) fn validate(principal: &str, limits: GrantLimits) -> Result<(), BrokerError> {
     if !valid_scope(principal) {
         return Err(BrokerError::BadRequest(
             "grant principal must be exact or end in ':*' or '/*'".to_owned(),

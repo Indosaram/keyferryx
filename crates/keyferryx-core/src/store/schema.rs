@@ -105,8 +105,7 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
         connection.execute("ALTER TABLE items ADD COLUMN tombstone_blob BLOB", [])?;
     }
 
-    let current_version: i64 =
-        connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let current_version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if current_version < SCHEMA_VERSION {
         connection.execute_batch("PRAGMA user_version = 2;")?;
     }

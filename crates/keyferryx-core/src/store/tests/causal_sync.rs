@@ -8,7 +8,10 @@ use crate::{
     identity::{load_for_broker, DeviceId, Identity, MemoryStore},
     store::{
         codec::{self, SealedPayload},
-        mvr::{legacy_rev, ItemAncestor, ItemContent, ItemHead, ItemState, Rev, MAX_ANCESTORS, MAX_HEADS},
+        mvr::{
+            legacy_rev, ItemAncestor, ItemContent, ItemHead, ItemState, Rev, MAX_ANCESTORS,
+            MAX_HEADS,
+        },
         Device, Item, ItemId, ItemKind, MergeApplyOutcome, ResolveMode, SecretString, Store,
         StoreError, SyncRecord, UnixSeconds,
     },
@@ -235,14 +238,8 @@ fn rekey_never_beats_a_concurrent_edit() {
             );
         }
 
-        assert_eq!(
-            replica_a.open().get(&item_id).expect("a get").item,
-            edited
-        );
-        assert_eq!(
-            replica_b.open().get(&item_id).expect("b get").item,
-            edited
-        );
+        assert_eq!(replica_a.open().get(&item_id).expect("a get").item, edited);
+        assert_eq!(replica_b.open().get(&item_id).expect("b get").item, edited);
     };
 
     run_order(true);
@@ -292,11 +289,17 @@ fn revert_is_a_new_edit() {
     // Then both B (at v1) and C (at v2) converge cleanly to the reverted "alpha" with rev_3.
     let rec_3 = replica_a.export_record(&item_id).expect("rec 3");
     assert_eq!(
-        replica_b.open().merge_apply(&rec_3).expect("b merges revert"),
+        replica_b
+            .open()
+            .merge_apply(&rec_3)
+            .expect("b merges revert"),
         MergeApplyOutcome::Stored
     );
     assert_eq!(
-        replica_c.open().merge_apply(&rec_3).expect("c merges revert"),
+        replica_c
+            .open()
+            .merge_apply(&rec_3)
+            .expect("c merges revert"),
         MergeApplyOutcome::Stored
     );
     assert_eq!(replica_b.open().get(&item_id).expect("b get").item, alpha);
@@ -315,7 +318,7 @@ fn revert_is_a_new_edit() {
 fn merge_is_order_independent() {
     // Part 1: 4 replicas, random edits/deletes/rekeys, two different delivery schedules.
     for seed in 1_u64..=12 {
-        let mut rng = Rng(seed * 0x517c_c1b7_2722_0a95);
+        let mut rng = Rng(seed.wrapping_mul(0x517c_c1b7_2722_0a95));
         let identities: Vec<Identity> = (0..4).map(|_| new_identity()).collect();
         let recipients: Vec<age::x25519::Recipient> =
             identities.iter().map(Identity::recipient).collect();
@@ -363,7 +366,10 @@ fn merge_is_order_independent() {
                     let peer = rng.next_usize(4);
                     if peer != idx {
                         if let Some(rec) = replicas[peer].export_record(&item_id) {
-                            replicas[idx].open().merge_apply(&rec).expect("partial sync");
+                            replicas[idx]
+                                .open()
+                                .merge_apply(&rec)
+                                .expect("partial sync");
                         }
                     }
                 }
@@ -381,17 +387,18 @@ fn merge_is_order_independent() {
             let mut order_rng = Rng(order_seed);
             // Use the original 4 identities inside 4 fresh tempdirs so every replica decrypts
             // and signs with its real identity key.
-            let dirs: Vec<tempfile::TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+            let dirs: Vec<tempfile::TempDir> =
+                (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
             for i in 0..4 {
                 let mut store =
                     Store::open(dirs[i].path(), &replicas[i].identity, &recipients).unwrap();
-                for j in 0..4 {
+                for (j, peer) in replicas.iter().enumerate() {
                     if i != j {
                         store
                             .add_device(&Device {
-                                device_id: replicas[j].identity.device_id(),
-                                x25519_recipient: replicas[j].identity.recipient(),
-                                ed25519_pub: replicas[j].identity.verifying_key().to_bytes(),
+                                device_id: peer.identity.device_id(),
+                                x25519_recipient: peer.identity.recipient(),
+                                ed25519_pub: peer.identity.verifying_key().to_bytes(),
                                 name: format!("r{j}"),
                                 added_at: UnixSeconds::new(0),
                                 revoked_at: None,
@@ -524,11 +531,7 @@ fn merge_is_order_independent() {
     }
     let head_a = ItemHead {
         rev: Rev::from_bytes([9_u8; 16]),
-        content: Some(ItemContent::from_item(&make_item(
-            ItemId::new(),
-            "a",
-            "sa",
-        ))),
+        content: Some(ItemContent::from_item(&make_item(ItemId::new(), "a", "sa"))),
         edited_at: 5_000,
         writer: "w-a".to_owned(),
     };
@@ -1152,9 +1155,10 @@ fn delete_loses_to_concurrent_live_edit_and_sealed_tombstone_suppresses_stale_pe
         replica_c.open().get(&item_id),
         Err(StoreError::NotFound)
     ));
-    // Sending stale v1 back to A does not resurrect it.
+    // A stale peer's live copy does not resurrect it on A.
+    let stale = replica_b.export_record(&item_id).unwrap();
     assert_eq!(
-        replica_a.open().merge_apply(&v1).unwrap(),
+        replica_a.open().merge_apply(&stale).unwrap(),
         MergeApplyOutcome::Unchanged
     );
     assert!(matches!(

@@ -1,6 +1,7 @@
 //! Single-writer broker with strictly separated agent and owner surfaces.
 
 pub mod agent;
+pub mod approvers;
 pub mod broker;
 pub mod capability;
 pub mod exec;
@@ -22,6 +23,7 @@ pub mod transport;
 pub mod use_layer;
 
 pub use agent::AgentMethod;
+pub use approvers::Approver;
 pub use broker::{
     Broker, BrokerConfig, BrokerError, BrowserFillFuture, BrowserFillHandler, BrowserFillOutcome,
     BrowserFillRequest,

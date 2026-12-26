@@ -131,10 +131,7 @@ pub(super) fn write_meta(
 }
 
 /// Reads one metadata row through any connection, including an open transaction.
-pub(super) fn read_meta(
-    connection: &Connection,
-    key: &str,
-) -> Result<Option<Vec<u8>>, StoreError> {
+pub(super) fn read_meta(connection: &Connection, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
     Ok(connection
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             row.get(0)

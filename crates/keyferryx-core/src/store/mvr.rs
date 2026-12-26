@@ -2,12 +2,7 @@
 //!
 //! Every item's encrypted payload carries normalized `heads` and `ancestors` lists.
 //! Neither heads nor content hashes ever appear in clear SQLite columns.
-use std::{
-    cmp::Ordering,
-    collections::BTreeMap,
-    fmt,
-    str::FromStr,
-};
+use std::{cmp::Ordering, collections::BTreeMap, fmt, str::FromStr};
 
 use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -525,6 +520,31 @@ pub(crate) mod b64_32 {
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
         let text = String::deserialize(deserializer)?;
         decode_b64_exact::<32>(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Serde module encoding `Option<[u8; 32]>` as compact unpadded base64.
+pub(crate) mod b64_32_opt {
+    use super::{decode_b64_exact, Deserializer, Serializer, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    use serde::Deserialize as _;
+
+    pub fn serialize<S: Serializer>(
+        bytes: &Option<[u8; 32]>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(bytes) => serializer.serialize_some(&URL_SAFE_NO_PAD.encode(bytes)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<[u8; 32]>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|text| decode_b64_exact::<32>(&text).map_err(serde::de::Error::custom))
+            .transpose()
     }
 }
 

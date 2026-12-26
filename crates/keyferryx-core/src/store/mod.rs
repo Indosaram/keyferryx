@@ -24,7 +24,7 @@ mod schema;
 mod sync;
 mod types;
 
-pub(crate) use mvr::{b64_32, b64_vec};
+pub(crate) use mvr::{b64_32, b64_32_opt, b64_vec};
 pub use mvr::{
     ContentHash, ItemAncestor, ItemContent, ItemHead, ItemVersionSummary, ResolveMode,
     ResolveOutcome, Rev, MAX_ANCESTORS, MAX_HEADS,

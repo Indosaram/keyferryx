@@ -21,13 +21,16 @@ use crate::lease::{
 };
 use crate::policy::{PolicyDecision, PolicyEngine, PolicyRequest};
 use crate::presence::{PresenceError, PresenceMethod};
-use crate::store::{Item, ItemId, ItemKind, SecretString};
+use crate::store::{
+    Item, ItemId, ItemKind, ItemVersionSummary, ResolveMode, ResolveOutcome, Rev, SecretString,
+    Version,
+};
 
 use super::agent::resolve_approval;
 use super::broker::{confirmation_method, secret_from, Broker, BrokerError, LeaseContext};
 use super::protocol::{
-    ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody, ItemSummary, LeaseGrant,
-    Reply,
+    approval_request_digest, ApprovalInfo, ApprovalKind, ApprovalOutcome, Envelope, ErrorBody,
+    ItemSummary, LeaseGrant, RemoteAttestation, Reply,
 };
 
 /// Target accepted by the emergency revoke operation.
@@ -132,6 +135,118 @@ impl Broker {
         } else {
             Err(BrokerError::Rejected { timeout: false })
         }
+    }
+
+    /// Approves a pending approval using a signed remote device attestation.
+    ///
+    /// Strictly approval-only and never calls [`crate::presence::Presence::confirm`]. Verifies
+    /// that `approval_id` is currently pending, that both `request_digest` and the attestation
+    /// match [`approval_request_digest`] for that pending request, that the signer is an active
+    /// enrolled remote device (never this broker itself), and that the Ed25519 signature covers
+    /// `approval_id`, `request_digest`, `interpreter_approved`, `ttl`, and `signer_device_id`.
+    ///
+    /// # Errors
+    /// Returns [`BrokerError::BadRequest`] when `approval_id` is not pending,
+    /// [`BrokerError::Denied`] on digest mismatch, [`BrokerError::Unauthorized`] when the
+    /// signer or signature is invalid, [`BrokerError::Lease`] on invalid signed `ttl`, and
+    /// [`BrokerError::InterpreterRefused`] when an interpreter exec was not signed as approved.
+    pub async fn owner_decide_attested(
+        &self,
+        approval_id: Uuid,
+        request_digest: [u8; 32],
+        attestation: &RemoteAttestation,
+    ) -> Result<(), BrokerError> {
+        let info = {
+            let approvals = self
+                .approvals
+                .lock()
+                .map_err(|_| BrokerError::Transport("approval mutex poisoned".to_owned()))?;
+            let entry = approvals
+                .get(&approval_id)
+                .ok_or_else(|| BrokerError::BadRequest("unknown approval".to_owned()))?;
+            entry.info.clone()
+        };
+        let expected_digest = approval_request_digest(&info);
+        let digest_ok = attestation.approval_id == approval_id
+            && bool::from(request_digest.as_slice().ct_eq(expected_digest.as_slice()))
+            && bool::from(
+                attestation
+                    .request_digest
+                    .as_slice()
+                    .ct_eq(expected_digest.as_slice()),
+            );
+        if !digest_ok {
+            self.record_denied(
+                Event::Rejected,
+                &info.principal,
+                info.item_id.clone(),
+                None,
+                "attestation_digest_mismatch",
+            )?;
+            return Err(BrokerError::Denied);
+        }
+
+        let verified = (|| -> Result<(), BrokerError> {
+            let signer_id = attestation
+                .signer_device_id
+                .parse::<DeviceId>()
+                .map_err(|_| BrokerError::Unauthorized)?;
+            if signer_id == self.device_id() {
+                return Err(BrokerError::Unauthorized);
+            }
+            let store = self.store()?;
+            let device = store
+                .get_device(signer_id)?
+                .filter(|device| device.revoked_at.is_none())
+                .ok_or(BrokerError::Unauthorized)?;
+            let key = ed25519_dalek::VerifyingKey::from_bytes(&device.ed25519_pub)
+                .map_err(|_| BrokerError::Unauthorized)?;
+            let signature = ed25519_dalek::Signature::from_slice(&attestation.signature)
+                .map_err(|_| BrokerError::Unauthorized)?;
+            key.verify_strict(&attestation.preimage(), &signature)
+                .map_err(|_| BrokerError::Unauthorized)
+        })();
+        if let Err(error) = verified {
+            self.record_denied(
+                Event::Rejected,
+                &info.principal,
+                info.item_id.clone(),
+                None,
+                "attestation_signature_invalid",
+            )?;
+            return Err(error);
+        }
+
+        if let Some(ttl_secs) = attestation.ttl {
+            crate::lease::Lease::validate_ttl(ttl_secs)?;
+        }
+
+        let pending = self
+            .take_pending(approval_id)?
+            .ok_or_else(|| BrokerError::BadRequest("unknown approval".to_owned()))?;
+        let outcome = match self.resolve_approved(
+            pending.context,
+            &pending.info,
+            attestation.ttl,
+            attestation.interpreter_approved,
+            Some(PresenceMethod::RemoteAttested),
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let reply_error = if matches!(error, BrokerError::InterpreterRefused) {
+                    BrokerError::InterpreterRefused
+                } else {
+                    BrokerError::Denied
+                };
+                let _ = pending.reply.send(Err(reply_error));
+                return Err(error);
+            }
+        };
+        pending
+            .reply
+            .send(Ok(outcome))
+            .map_err(|_| BrokerError::Transport("approval receiver dropped".to_owned()))?;
+        Ok(())
     }
 
     fn resolve_approved(
@@ -288,6 +403,73 @@ impl Broker {
         Ok(())
     }
 
+    /// Lists metadata-only version heads (or restorable deleted heads) for one item.
+    ///
+    /// # Errors
+    /// Returns store or integrity failures.
+    pub fn owner_item_versions(&self, id: &ItemId) -> Result<Vec<ItemVersionSummary>, BrokerError> {
+        Ok(self.store()?.item_versions(id)?)
+    }
+
+    /// Resolves concurrent versions of a live item after broker-side presence confirmation.
+    ///
+    /// # Errors
+    /// Returns presence, store, or audit failures.
+    pub fn owner_item_resolve(
+        &self,
+        id: &ItemId,
+        rev: Rev,
+        mode: ResolveMode,
+    ) -> Result<ResolveOutcome, BrokerError> {
+        let method = self.confirm_owner("resolve vault item versions")?;
+        let mut store = self.store()?;
+        let outcome = store.resolve_item(id, rev, mode)?;
+        let approver = Some(confirmation_method(method).to_owned());
+        let mode_label = match mode {
+            ResolveMode::One => "one",
+            ResolveMode::Both => "both",
+        };
+        self.record(
+            Event::ItemResolved,
+            "owner",
+            Some(id.clone()),
+            None,
+            Some(mode_label.to_owned()),
+            approver.clone(),
+        )?;
+        for created_id in &outcome.created_ids {
+            self.record(
+                Event::ItemAdded,
+                "owner",
+                Some(created_id.clone()),
+                None,
+                Some("resolve_both".to_owned()),
+                approver.clone(),
+            )?;
+        }
+        Ok(outcome)
+    }
+
+    /// Restores a deleted item from one of its locally restorable heads as a fresh owner edit
+    /// after broker-side presence confirmation.
+    ///
+    /// # Errors
+    /// Returns presence, store, or audit failures.
+    pub fn owner_item_restore(&self, id: &ItemId, rev: Rev) -> Result<Version, BrokerError> {
+        let method = self.confirm_owner("restore deleted vault item")?;
+        let mut store = self.store()?;
+        let version = store.restore_item(id, rev)?;
+        self.record(
+            Event::ItemRestored,
+            "owner",
+            Some(id.clone()),
+            None,
+            None,
+            Some(confirmation_method(method).to_owned()),
+        )?;
+        Ok(version)
+    }
+
     /// Reveals one secret strictly to the owner, after presence, and audits it.
     ///
     /// # Errors
@@ -389,6 +571,47 @@ impl Broker {
             None,
             None,
             Some(confirmation_method(method).to_owned()),
+        )?;
+        Ok(())
+    }
+
+    /// Applies a policy TOML synced from an active enrolled peer device.
+    ///
+    /// Takes no local presence prompt and is deliberately unreachable through
+    /// [`dispatch_owner`]. Validates that `signer` is an active enrolled device, validates and
+    /// locally re-signs `toml_text`, updates the live in-memory policy, and writes a signed
+    /// [`Event::PolicyApplied`] audit entry.
+    ///
+    /// # Errors
+    /// Returns [`BrokerError::Store`] (`SyncUnauthenticated`) when `signer` is not an active
+    /// enrolled device, [`BrokerError::Policy`] for invalid TOML or envelope errors, and
+    /// audit/lock failures.
+    pub fn apply_synced_policy(
+        &self,
+        toml_text: &str,
+        signer: DeviceId,
+    ) -> Result<(), BrokerError> {
+        let mut store = self.store()?;
+        let active = store
+            .get_device(signer)?
+            .is_some_and(|device| device.revoked_at.is_none());
+        if !active {
+            return Err(BrokerError::Store(
+                crate::store::StoreError::SyncUnauthenticated,
+            ));
+        }
+        let policy = crate::policy::apply_policy_toml(&mut store, &self.identity, toml_text)?;
+        *self
+            .policy
+            .lock()
+            .map_err(|_| BrokerError::Transport("policy mutex poisoned".to_owned()))? = policy;
+        self.record(
+            Event::PolicyApplied,
+            "sync",
+            None,
+            None,
+            Some("synced_policy".to_owned()),
+            Some(format!("synced_from:{signer}")),
         )?;
         Ok(())
     }
@@ -770,6 +993,28 @@ pub async fn dispatch_owner(
             broker.owner_item_delete(&id)?;
             Ok(json!({ "ok": true }))
         }
+        "item.versions" => {
+            let id = parse_item_id_value(params)?;
+            Ok(serde_json::to_value(broker.owner_item_versions(&id)?)?)
+        }
+        "item.resolve" => {
+            let id = parse_item_id_value(params)?;
+            let rev = parse_rev_value(params)?;
+            let mode = match params.get("mode").and_then(Value::as_str) {
+                Some("one") => ResolveMode::One,
+                Some("both") => ResolveMode::Both,
+                _ => return Err(BrokerError::BadRequest("mode must be 'one' or 'both'".into())),
+            };
+            Ok(serde_json::to_value(
+                broker.owner_item_resolve(&id, rev, mode)?,
+            )?)
+        }
+        "item.restore" => {
+            let id = parse_item_id_value(params)?;
+            let rev = parse_rev_value(params)?;
+            let version = broker.owner_item_restore(&id, rev)?;
+            Ok(json!({ "ok": true, "version": version.value() }))
+        }
         "reveal" => {
             let id = parse_item_id_value(params)?;
             let secret = broker.owner_reveal(&id)?;
@@ -936,6 +1181,15 @@ fn parse_item_id_value(params: &Value) -> Result<ItemId, BrokerError> {
         .and_then(Value::as_str)
         .ok_or_else(|| BrokerError::BadRequest("id is required".into()))?;
     ItemId::try_from(text.to_owned()).map_err(|_| BrokerError::BadRequest("invalid item id".into()))
+}
+
+fn parse_rev_value(params: &Value) -> Result<Rev, BrokerError> {
+    let text = params
+        .get("rev")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BrokerError::BadRequest("rev is required".into()))?;
+    text.parse::<Rev>()
+        .map_err(|_| BrokerError::BadRequest("invalid rev".into()))
 }
 
 fn parse_item(params: &Value) -> Result<ItemInput, BrokerError> {

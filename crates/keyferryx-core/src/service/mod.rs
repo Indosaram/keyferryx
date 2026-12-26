@@ -23,7 +23,9 @@ pub use broker::{
 };
 pub use capability::{CapabilityIntegrityEvent, CapabilityMap};
 pub use identity_broker::{device_id, identity_store};
-pub use protocol::{Envelope, ErrorBody, Principal, Reply};
+pub use protocol::{
+    approval_request_digest, Envelope, ErrorBody, Principal, RemoteAttestation, Reply,
+};
 pub use server::{default_endpoints, start_all, stop_all};
 
 /// Maps a broker error to the stable wire error code shared by both surfaces.

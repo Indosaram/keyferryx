@@ -45,10 +45,10 @@ impl Outcome {
     fn into_result(self) -> Result<PresenceMethod, PresenceError> {
         match self {
             Self::Ok {
-                method: PresenceMethod::Scripted,
+                method: PresenceMethod::Scripted | PresenceMethod::RemoteAttested,
                 ..
             } => Err(PresenceError::Failed(
-                "scripted helper approval is forbidden".into(),
+                "forged helper approval method is forbidden".into(),
             )),
             Self::Ok {
                 method,

@@ -2,8 +2,9 @@
 //!
 //! Only `id`, `version`, `updated_at` and `deleted` are stored in the clear;
 //! every payload field (kind, title, username, secret, origin, fields, tags,
-//! totp) lives inside the age ciphertext, and the item id inside that payload
-//! must equal the row id or reads fail with [`StoreError::Integrity`].
+//! totp, causal heads and ancestors) lives inside the age ciphertext, and the
+//! item id inside that payload must equal the row id or reads fail with
+//! [`StoreError::Integrity`].
 //!
 //! The caller supplies the current recipient set (the broker's live device
 //! registry) and rotates it with [`Store::rekey`]. Every method is synchronous
@@ -17,13 +18,19 @@ use crate::{crypto::CryptoError, identity::Identity};
 mod codec;
 mod devices;
 mod items;
+mod mvr;
 mod rekey;
 mod schema;
 mod sync;
 mod types;
 
+pub(crate) use mvr::{b64_32, b64_vec};
+pub use mvr::{
+    ContentHash, ItemAncestor, ItemContent, ItemHead, ItemVersionSummary, ResolveMode,
+    ResolveOutcome, Rev, MAX_ANCESTORS, MAX_HEADS,
+};
 pub use schema::default_home;
-pub use sync::SyncRecord;
+pub use sync::{MergeApplyOutcome, MergeApplyReport, SyncRecord, SyncRow};
 
 /// Raw encrypted blob with routing metadata from an item row.
 pub type SyncBlob = (i64, i64, bool, String, Option<Vec<u8>>);
@@ -32,6 +39,19 @@ pub(crate) use schema::home_from;
 pub use types::{
     Device, Item, ItemId, ItemKind, ItemSummary, SecretString, StoredItem, UnixSeconds, Version,
 };
+
+/// Key prefix for the per-item writer device id, stored in the opaque metadata table.
+const WRITER_KEY_PREFIX: &str = "sync_writer:";
+/// Key prefix for local-only sealed restorable heads preserved under a legacy tombstone.
+pub(super) const RESTORABLE_KEY_PREFIX: &str = "restorable:";
+
+pub(super) fn writer_meta_key(id: &ItemId) -> String {
+    format!("{WRITER_KEY_PREFIX}{id}")
+}
+
+pub(super) fn restorable_meta_key(id: &ItemId) -> String {
+    format!("{RESTORABLE_KEY_PREFIX}{id}")
+}
 
 /// Failures are deliberately opaque about key material and plaintext.
 #[derive(Debug, thiserror::Error)]

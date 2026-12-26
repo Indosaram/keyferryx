@@ -57,7 +57,18 @@ async fn call_socket(surface: Surface, method: &str, params: Value) -> Result<Va
         let stream = UnixStream::connect(socket_path(&home, surface))
             .await
             .map_err(|error| Error::BrokerUnavailable(error.to_string()))?;
-        exchange_unix(stream, &line).await?
+        // The broker binds a connection to a principal only through `hello`.
+        let hello = match (surface, method, super::capability()) {
+            (Surface::Agent, name, Some(capability)) if name != "hello" => {
+                Some(serde_json::to_string(&json!({
+                    "id": format!("cli-{}", uuid::Uuid::new_v4()),
+                    "method": "hello",
+                    "params": { "capability": capability },
+                }))?)
+            }
+            _ => None,
+        };
+        exchange_unix(stream, hello.as_deref(), &line).await?
     };
     #[cfg(not(unix))]
     let reply = {
@@ -126,14 +137,21 @@ fn port_and_token(home: &Path, surface: Surface) -> Result<(u16, String), Error>
 }
 
 #[cfg(unix)]
-async fn exchange_unix(stream: tokio::net::UnixStream, request: &str) -> Result<String, Error> {
+async fn exchange_unix(
+    stream: tokio::net::UnixStream,
+    hello: Option<&str>,
+    request: &str,
+) -> Result<String, Error> {
     let (reader, mut writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
-    writer.write_all(request.as_bytes()).await?;
-    writer.write_all(b"\n").await?;
-    writer.flush().await?;
     let mut line = String::new();
-    reader.read_line(&mut line).await?;
+    for message in hello.into_iter().chain([request]) {
+        writer.write_all(message.as_bytes()).await?;
+        writer.write_all(b"\n").await?;
+        writer.flush().await?;
+        line.clear();
+        reader.read_line(&mut line).await?;
+    }
     Ok(line)
 }
 

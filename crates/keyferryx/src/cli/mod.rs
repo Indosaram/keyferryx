@@ -200,6 +200,8 @@ fn command_surface(command: &Command) -> Surface {
         | Command::Request(_)
         | Command::Exec(_)
         | Command::Http(_)
+        | Command::Fill(_)
+        | Command::Need(_)
         | Command::Leases(_)
         | Command::Register(_) => Surface::Agent,
         Command::List(args) if args.agent => Surface::Agent,
@@ -241,6 +243,9 @@ async fn dispatch(
         Command::Policy { command } => owner::policy(transport, command).await,
         Command::Revoke(args) => owner::revoke(transport, args).await,
         Command::Audit { command } => owner::audit(transport, command).await,
+        Command::Grant { command } => owner::grant(transport, command).await,
+        Command::Provider { command } => owner::provider(transport, command).await,
+        Command::Set(args) => owner::set(transport, args).await,
         Command::Devices => owner::devices(transport).await,
         Command::Import { command } => owner::import(transport, command).await,
         Command::Whoami => {
@@ -267,6 +272,48 @@ async fn dispatch(
                 .call(Surface::Agent, "request_lease", params)
                 .await
         }
+        Command::Exec(args) if args.lease.is_none() => {
+            transport
+                .call(
+                    Surface::Agent,
+                    "use.run",
+                    json!({
+                        "item": args.item,
+                        "program": args.program,
+                        "args": args.argv,
+                        "env": args.env,
+                        "cwd": args.cwd,
+                        "reason": args.reason,
+                    }),
+                )
+                .await
+        }
+        Command::Fill(args) => {
+            transport
+                .call(
+                    Surface::Agent,
+                    "use.fill",
+                    json!({ "item": args.item, "tab": args.tab, "reason": args.reason }),
+                )
+                .await
+        }
+        Command::Need(args) => {
+            transport
+                .call(
+                    Surface::Agent,
+                    "need",
+                    json!({
+                        "title": args.title,
+                        "item_kind": args.kind,
+                        "reason": args.reason,
+                        "hosts": args.hosts,
+                        "header": args.header,
+                        "prefix": args.prefix,
+                        "origin": args.origin,
+                    }),
+                )
+                .await
+        }
         Command::Exec(args) => {
             let mut params = json!({
                 "lease_token": args.lease,
@@ -287,6 +334,22 @@ async fn dispatch(
                     Error::Usage(format!("header must be NAME:VALUE, got {header}"))
                 })?;
                 headers.insert(name.trim().to_owned(), json!(value.trim()));
+            }
+            if args.lease.is_none() {
+                return transport
+                    .call(
+                        Surface::Agent,
+                        "use.http",
+                        json!({
+                            "item": args.item,
+                            "method": args.method,
+                            "url": args.url,
+                            "headers": Value::Object(headers),
+                            "body": args.body,
+                            "reason": args.reason,
+                        }),
+                    )
+                    .await;
             }
             let mut params = json!({
                 "lease_token": args.lease,

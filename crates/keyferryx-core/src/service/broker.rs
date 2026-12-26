@@ -873,6 +873,17 @@ impl Broker {
         item_id: &ItemId,
         origin: &str,
     ) -> Result<Zeroizing<String>, BrokerError> {
+        let item = self.redeem_browser_fill_item(lease_id, item_id, origin)?;
+        Ok(crate::provider::built_in_secret(item)?)
+    }
+
+    /// [`Self::owner_redeem_browser_fill`] before the value is resolved, for linked items.
+    pub(super) fn redeem_browser_fill_item(
+        &self,
+        lease_id: Uuid,
+        item_id: &ItemId,
+        origin: &str,
+    ) -> Result<crate::store::Item, BrokerError> {
         let mut principal = "owner".to_owned();
         let mut reason = "redeem_unavailable";
         let result = (|| {
@@ -930,7 +941,7 @@ impl Broker {
                 Some("browser".to_owned()),
                 None,
             )?;
-            Ok(crate::provider::built_in_secret(item.item)?)
+            Ok(item.item)
         })();
         result.map_err(|_: BrokerError| {
             if let Err(error) = self.record_denied(
@@ -1128,6 +1139,7 @@ pub(crate) fn is_forbidden_agent_method(method: &str) -> bool {
             | "provider.unlock"
             | "provider.lock"
             | "provider.list"
+            | "need.fulfill"
             | "grant.create"
             | "grant.list"
             | "grant.revoke"
@@ -1211,7 +1223,7 @@ pub fn parse_purpose(
 pub fn from_approval_info(info: &ApprovalInfo) -> Option<ItemId> {
     match &info.kind {
         ApprovalKind::Lease { item_id, .. } => Some(item_id.clone()),
-        ApprovalKind::RegisterAgent { .. } => None,
+        ApprovalKind::RegisterAgent { .. } | ApprovalKind::Need(_) => None,
     }
 }
 

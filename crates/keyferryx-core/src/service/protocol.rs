@@ -144,6 +144,26 @@ pub enum ApprovalKind {
         purpose: WirePurpose,
         reason: String,
     },
+    /// An agent needs a secret that is not registered yet. The delivery fields are only its
+    /// suggestion; the owner sets the real ones.
+    Need(NeedRequest),
+}
+
+/// A secret an agent asks the owner to register. It never carries a value.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NeedRequest {
+    pub title: String,
+    pub item_kind: ItemKind,
+    pub reason: String,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub header: Option<String>,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 fn default_env_name() -> String {
@@ -215,6 +235,8 @@ pub enum ApprovalOutcome {
         capability: String,
     },
     Lease(LeaseGrant),
+    /// The owner registered or chose this item for a [`NeedRequest`].
+    Provided(ItemId),
     Rejected {
         timeout: bool,
     },

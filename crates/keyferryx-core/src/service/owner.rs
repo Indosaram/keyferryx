@@ -52,6 +52,15 @@ pub struct ItemInput {
     pub tags: Vec<String>,
 }
 
+/// How the owner answers a needed secret.
+#[derive(Clone, Debug)]
+pub enum ProvidedItem {
+    /// Registers a new item.
+    New(ItemInput, super::provider_admin::ItemPatch),
+    /// Names an item the vault already holds.
+    Existing(ItemId),
+}
+
 impl Broker {
     /// Lists pending approval metadata without requiring presence.
     ///
@@ -110,6 +119,11 @@ impl Broker {
                 .ok_or_else(|| BrokerError::BadRequest("unknown approval".to_owned()))?;
             (entry.info.clone(), entry.context.clone())
         };
+        if approve && matches!(info.kind, ApprovalKind::Need(_)) {
+            return Err(BrokerError::BadRequest(
+                "a needed secret is registered with need.fulfill".to_owned(),
+            ));
+        }
         let method = if approve {
             match self.presence.confirm(
                 &format!("approve {}", describe_approval(&info)),
@@ -212,7 +226,7 @@ impl Broker {
             None => {
                 let name = match &info.kind {
                     ApprovalKind::RegisterAgent { name } => name.clone(),
-                    ApprovalKind::Lease { .. } => {
+                    ApprovalKind::Lease { .. } | ApprovalKind::Need(_) => {
                         return Err(BrokerError::BadRequest("missing lease context".into()))
                     }
                 };
@@ -298,6 +312,35 @@ impl Broker {
         Ok(id)
     }
 
+    /// Answers a [`NeedRequest`](super::protocol::NeedRequest) with an item the owner just
+    /// registered or already had.
+    ///
+    /// # Errors
+    /// Returns a bad request when no such need is pending, plus presence and store failures.
+    pub fn owner_need_fulfill(
+        &self,
+        approval_id: Uuid,
+        provided: ProvidedItem,
+    ) -> Result<ItemId, BrokerError> {
+        let pending = self
+            .owner_approvals_list()?
+            .into_iter()
+            .any(|info| info.id == approval_id && matches!(info.kind, ApprovalKind::Need(_)));
+        if !pending {
+            return Err(BrokerError::BadRequest("unknown need".to_owned()));
+        }
+        let id = match provided {
+            ProvidedItem::Existing(id) => {
+                let title = self.store()?.get(&id)?.item.title;
+                self.confirm_owner(&format!("let the agent know about \"{title}\""))?;
+                id
+            }
+            ProvidedItem::New(input, settings) => self.owner_item_add_with(&input, settings)?,
+        };
+        resolve_approval(self, approval_id, Ok(ApprovalOutcome::Provided(id.clone())))?;
+        Ok(id)
+    }
+
     /// Updates one encrypted item after a broker-side presence confirmation.
     ///
     /// # Errors
@@ -345,6 +388,13 @@ impl Broker {
     /// # Errors
     /// Returns presence, store or audit failures.
     pub fn owner_reveal(&self, id: &ItemId) -> Result<Zeroizing<String>, BrokerError> {
+        Ok(crate::provider::built_in_secret(
+            self.owner_reveal_item(id)?,
+        )?)
+    }
+
+    /// [`Self::owner_reveal`] before the value is resolved, for linked items.
+    fn owner_reveal_item(&self, id: &ItemId) -> Result<Item, BrokerError> {
         let method = self.confirm_owner("reveal vault item")?;
         let store = self.store()?;
         let item = store.get(id)?;
@@ -356,7 +406,7 @@ impl Broker {
             Some("reveal".to_owned()),
             Some(confirmation_method(method).to_owned()),
         )?;
-        Ok(crate::provider::built_in_secret(item.item)?)
+        Ok(item.item)
     }
 
     /// Imports external vault records after broker-side presence confirmation.
@@ -767,6 +817,7 @@ fn describe_approval(info: &ApprovalInfo) -> String {
         ApprovalKind::Lease {
             item_id, reason, ..
         } => format!("lease for {item_id}: {reason}"),
+        ApprovalKind::Need(need) => format!("register \"{}\"", need.title),
     }
 }
 
@@ -827,12 +878,24 @@ pub async fn dispatch_owner(
             Ok(json!({ "ok": true }))
         }
         "item.add" => {
-            let input = parse_item(params)?;
-            let settings = match params.get("settings") {
-                Some(settings) => serde_json::from_value(json!({ "settings": settings }))?,
-                None => super::provider_admin::ItemPatch::default(),
-            };
+            let (input, settings) = parse_new_item(params)?;
             Ok(json!({ "id": broker.owner_item_add_with(&input, settings)? }))
+        }
+        "need.fulfill" => {
+            let approval_id = parse_uuid(params, "approval_id")?;
+            let provided = match (params.get("item_id"), params.get("item")) {
+                (Some(id), None) => ProvidedItem::Existing(super::broker::parse_item_id(id)?),
+                (None, Some(item)) => {
+                    let (input, settings) = parse_new_item(item)?;
+                    ProvidedItem::New(input, settings)
+                }
+                _ => {
+                    return Err(BrokerError::BadRequest(
+                        "exactly one of item_id and item is required".into(),
+                    ))
+                }
+            };
+            Ok(json!({ "id": broker.owner_need_fulfill(approval_id, provided)? }))
         }
         "item.patch" => {
             let id = parse_item_id_value(params)?;
@@ -909,7 +972,7 @@ pub async fn dispatch_owner(
         }
         "reveal" => {
             let id = parse_item_id_value(params)?;
-            let secret = broker.owner_reveal(&id)?;
+            let secret = broker.resolve_secret(broker.owner_reveal_item(&id)?).await?;
             Ok(json!({ "secret": secret.as_str() }))
         }
         "lease.redeem_browser_fill" => {
@@ -937,7 +1000,8 @@ pub async fn dispatch_owner(
                 }
                 BrokerError::Denied
             })?;
-            let secret = broker.owner_redeem_browser_fill(lease_id, &item_id, origin)?;
+            let item = broker.redeem_browser_fill_item(lease_id, &item_id, origin)?;
+            let secret = broker.resolve_secret(item).await?;
             Ok(json!({ "secret": secret.as_str() }))
         }
         "import" => {
@@ -1081,6 +1145,16 @@ fn parse_provider(params: &Value) -> Result<crate::provider::ProviderKind, Broke
         .and_then(Value::as_str)
         .and_then(crate::provider::ProviderKind::parse)
         .ok_or_else(|| BrokerError::BadRequest("unknown provider".into()))
+}
+
+fn parse_new_item(
+    params: &Value,
+) -> Result<(ItemInput, super::provider_admin::ItemPatch), BrokerError> {
+    let settings = match params.get("settings") {
+        Some(settings) => serde_json::from_value(json!({ "settings": settings }))?,
+        None => super::provider_admin::ItemPatch::default(),
+    };
+    Ok((parse_item(params)?, settings))
 }
 
 fn parse_item(params: &Value) -> Result<ItemInput, BrokerError> {

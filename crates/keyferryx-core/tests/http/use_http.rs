@@ -122,3 +122,51 @@ async fn a_task_grant_covers_its_uses_and_then_the_owner_is_asked_again() {
         .expect("asked again");
     harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_needed_secret_returns_the_item_the_owner_registers_and_never_its_value() {
+    let mut harness = Harness::new();
+    let mut changes = harness.broker.subscribe_approvals();
+    let owner = tokio::spawn({
+        let broker = std::sync::Arc::clone(&harness.broker);
+        async move {
+            changes.changed().await.expect("broker is running");
+            let need = broker.owner_approvals_list().expect("approvals").remove(0);
+            keyferryx_core::service::owner::dispatch_owner(
+                &broker,
+                &keyferryx_core::service::Envelope {
+                    id: "need".to_owned(),
+                    method: "need.fulfill".to_owned(),
+                    params: json!({
+                        "approval_id": need.id,
+                        "item": {
+                            "kind": "api_key",
+                            "title": "Example API",
+                            "secret": SECRET,
+                            "settings": {
+                                "kfx.http.hosts": "api.example.com",
+                                "kfx.http.header": HEADER,
+                            },
+                        },
+                    }),
+                },
+            )
+            .await
+            .expect("fulfill")
+        }
+    });
+    let request = json!({
+        "title": "Example API",
+        "item_kind": "api_key",
+        "reason": "call the example API",
+    });
+    let reply = harness
+        .dispatch("need", request.clone())
+        .await
+        .expect("need");
+    assert_eq!(reply["item"], owner.await.expect("owner")["id"]);
+    assert!(!reply.to_string().contains(SECRET));
+    let again = harness.dispatch("need", request).await.expect("known item");
+    assert_eq!(again["registered"], json!(false));
+    harness.shutdown().await;
+}

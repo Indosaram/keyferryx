@@ -62,10 +62,26 @@ pub enum Command {
     Whoami,
     /// Request a lease through the agent socket.
     Request(RequestArgs),
-    /// Run a lease-pinned program through the broker.
+    /// Run one program with the item's value in one environment variable.
     Exec(ExecArgs),
-    /// Send one broker-mediated HTTP request.
+    /// Send one HTTP request; the item decides the header and allowed hosts.
     Http(HttpArgs),
+    /// Fill a browser tab's login form with the item.
+    Fill(FillArgs),
+    /// Ask the owner to register a secret and print its item id.
+    Need(NeedArgs),
+    /// Manage approvals that cover a bounded number of uses (subcommand: list|create|revoke).
+    Grant {
+        #[command(subcommand)]
+        command: GrantCommand,
+    },
+    /// Connect 1Password or Bitwarden (subcommand: list|connect|disconnect|unlock|lock).
+    Provider {
+        #[command(subcommand)]
+        command: ProviderCommand,
+    },
+    /// Set where an item's value comes from and where it may be sent.
+    Set(SetArgs),
     /// Inspect leases visible to this agent principal.
     Leases(LeasesArgs),
     /// Run the long-lived broker.
@@ -229,6 +245,11 @@ pub struct ExecArgs {
     pub lease: Option<String>,
     #[arg(long)]
     pub program: String,
+    #[arg(long)]
+    pub cwd: Option<PathBuf>,
+    /// Shown to the owner when approval is needed.
+    #[arg(long)]
+    pub reason: Option<String>,
     #[arg(last = true)]
     pub argv: Vec<String>,
 }
@@ -247,6 +268,110 @@ pub struct HttpArgs {
     pub headers: Vec<String>,
     #[arg(long)]
     pub body: Option<String>,
+    /// Shown to the owner when approval is needed.
+    #[arg(long)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct FillArgs {
+    #[arg(long)]
+    pub item: String,
+    #[arg(long)]
+    pub tab: String,
+    #[arg(long)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct NeedArgs {
+    pub title: String,
+    #[arg(long, default_value = "api_key")]
+    pub kind: String,
+    #[arg(long)]
+    pub reason: String,
+    /// Suggested host; repeatable.
+    #[arg(long = "host")]
+    pub hosts: Vec<String>,
+    #[arg(long)]
+    pub header: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    pub prefix: Option<String>,
+    #[arg(long)]
+    pub origin: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GrantCommand {
+    List,
+    Create(GrantCreateArgs),
+    Revoke(IdArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct GrantCreateArgs {
+    #[arg(long)]
+    pub item: String,
+    /// Exact principal, or a prefix ending in `:*` or `/*`.
+    #[arg(long)]
+    pub principal: String,
+    /// Lifetime in seconds.
+    #[arg(long)]
+    pub ttl: i64,
+    #[arg(long)]
+    pub uses: u32,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderCommand {
+    List,
+    Connect(ProviderConnectArgs),
+    Disconnect(ProviderArgs),
+    /// Unlock Bitwarden for this broker process; the password is never stored.
+    Unlock(ProviderUnlockArgs),
+    Lock,
+}
+
+#[derive(Debug, Args)]
+pub struct ProviderArgs {
+    /// `onepassword` or `bitwarden`.
+    pub provider: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ProviderConnectArgs {
+    /// `onepassword` or `bitwarden`.
+    pub provider: String,
+    /// Absolute path of `op` or `bw`; found on PATH when absent.
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ProviderUnlockArgs {
+    #[arg(long)]
+    pub stdin: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SetArgs {
+    pub id: String,
+    /// Host the value may be sent to; repeatable.
+    #[arg(long = "host")]
+    pub hosts: Vec<String>,
+    #[arg(long)]
+    pub header: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    pub prefix: Option<String>,
+    /// `onepassword` or `bitwarden`.
+    #[arg(long, requires = "reference")]
+    pub provider: Option<String>,
+    /// `op://vault/item/field`, or a Bitwarden item id.
+    #[arg(long = "ref", requires = "provider")]
+    pub reference: Option<String>,
+    /// Bitwarden field: password, username, notes or field:<name>.
+    #[arg(long, requires = "provider")]
+    pub field: Option<String>,
 }
 
 #[derive(Debug, Args)]

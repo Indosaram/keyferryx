@@ -39,6 +39,7 @@ pub enum AgentMethod {
     HttpRequest,
     UseHttp,
     UseRun,
+    Need,
     BrowserFill,
     LeaseStatus,
     RevokeOwn,
@@ -64,7 +65,8 @@ impl AgentMethod {
             "http_request" => Self::HttpRequest,
             "use.http" => Self::UseHttp,
             "use.run" => Self::UseRun,
-            "browser_fill" => Self::BrowserFill,
+            "browser_fill" | "use.fill" => Self::BrowserFill,
+            "need" => Self::Need,
             _ if is_forbidden_agent_method(method) => Self::Forbidden,
             _ => Self::Unknown,
         }
@@ -93,6 +95,7 @@ pub async fn dispatch(
         }
         AgentMethod::UseHttp => super::use_layer::http(broker, principal, &request.params).await,
         AgentMethod::UseRun => super::use_layer::run(broker, principal, &request.params).await,
+        AgentMethod::Need => super::use_layer::need(broker, principal, &request.params).await,
         AgentMethod::BrowserFill => browser_fill(broker, principal, &request.params).await,
         AgentMethod::LeaseStatus => lease_status(broker, principal, &request.params).await,
         AgentMethod::RevokeOwn => revoke_own(broker, principal, &request.params).await,
@@ -139,6 +142,7 @@ async fn hello(
         "http_request",
         "use.http",
         "use.run",
+        "need",
         "lease_status",
         "revoke_own",
     ];
@@ -204,7 +208,9 @@ async fn register(broker: &Arc<Broker>, params: &Value) -> Result<Value, BrokerE
             capability,
         } => Ok(json!({ "principal": principal, "capability": capability })),
         ApprovalOutcome::Rejected { timeout } => Err(BrokerError::Rejected { timeout }),
-        ApprovalOutcome::Lease(_) => Err(BrokerError::Transport("wrong approval outcome".into())),
+        ApprovalOutcome::Lease(_) | ApprovalOutcome::Provided(_) => {
+            Err(BrokerError::Transport("wrong approval outcome".into()))
+        }
     }
 }
 
@@ -301,7 +307,7 @@ pub(super) async fn authorize(
     match outcome {
         ApprovalOutcome::Lease(grant) => Ok(grant),
         ApprovalOutcome::Rejected { timeout } => Err(BrokerError::Rejected { timeout }),
-        ApprovalOutcome::Register { .. } => {
+        ApprovalOutcome::Register { .. } | ApprovalOutcome::Provided(_) => {
             Err(BrokerError::Transport("wrong approval outcome".into()))
         }
     }
@@ -383,20 +389,20 @@ async fn browser_fill(
         .browser_fill_handler()
         .ok_or(BrokerError::Unsupported)?;
     let identity = principal.as_str().to_owned();
-    let item_id = parse_item_id(
-        params
-            .get("item")
-            .ok_or_else(|| BrokerError::BadRequest("item is required".to_owned()))?,
-    )?;
+    let wanted = params
+        .get("item")
+        .and_then(Value::as_str)
+        .ok_or_else(|| BrokerError::BadRequest("item is required".to_owned()))?;
+    let item = super::use_layer::find_item(broker, wanted)?;
+    let item_id = item.id.clone();
     let tab = params
         .get("tab")
         .and_then(Value::as_str)
         .filter(|tab| !tab.trim().is_empty())
         .ok_or_else(|| BrokerError::BadRequest("tab is required".to_owned()))?
         .to_owned();
-    let stored = broker.store()?.get(&item_id)?;
     let origin = handler.resolve_tab_origin(&tab).await?;
-    if let Some(item_origin) = stored.item.origin.as_deref() {
+    if let Some(item_origin) = item.origin.as_deref() {
         if !origin_allowed(item_origin, &origin) {
             broker.record_denied(
                 Event::LeaseDenied,
@@ -471,61 +477,15 @@ async fn browser_fill(
                 .and_then(Value::as_str)
                 .unwrap_or("agent browser fill")
                 .to_owned();
-            let decision = broker.evaluate(&identity, &item_id, &purpose)?;
-            let (ttl, max_uses) = match decision {
-                PolicyDecision::Deny { .. } => {
-                    broker.record_denied(
-                        Event::LeaseDenied,
-                        &identity,
-                        Some(item_id.clone()),
-                        None,
-                        "policy_deny",
-                    )?;
-                    return Err(BrokerError::Denied);
-                }
-                PolicyDecision::Allow { ttl, max_uses } => (ttl, max_uses),
-                PolicyDecision::Ask { ttl, max_uses, .. } => (ttl, max_uses),
-            };
-            let context = super::broker::LeaseContext {
-                item_id: item_id.clone(),
-                principal: identity.clone(),
-                purpose: purpose.clone(),
-                max_uses,
-                ttl,
-            };
-            let info = ApprovalInfo {
-                id: Uuid::new_v4(),
-                kind: ApprovalKind::Lease {
-                    item_id: item_id.clone(),
-                    purpose: WirePurpose::BrowserFill {
-                        origin: origin.clone(),
-                    },
-                    reason,
-                },
-                principal: identity.clone(),
-                item_id: Some(item_id.clone()),
-                requested_ttl: ttl.as_secs(),
-                requested_uses: max_uses,
-                exec_details: None,
-            };
-            let outcome = match decision {
-                PolicyDecision::Allow { .. } => broker
-                    .issue_lease(&context, context.ttl, context.max_uses, None)
-                    .map(ApprovalOutcome::Lease)?,
-                PolicyDecision::Ask { .. } => {
-                    broker.await_approval(info, Some(context.clone())).await?
-                }
-                PolicyDecision::Deny { .. } => return Err(BrokerError::Denied),
-            };
-            match outcome {
-                ApprovalOutcome::Lease(grant) => grant,
-                ApprovalOutcome::Rejected { timeout } => {
-                    return Err(BrokerError::Rejected { timeout })
-                }
-                ApprovalOutcome::Register { .. } => {
-                    return Err(BrokerError::Transport("wrong approval outcome".into()))
-                }
-            }
+            authorize(
+                broker,
+                principal,
+                item_id.clone(),
+                WirePurpose::from_lease(&purpose),
+                purpose,
+                reason,
+            )
+            .await?
         }
     };
     // A remote host redeems at the owner boundary, exactly once; never hand it a
@@ -533,11 +493,10 @@ async fn browser_fill(
     let secret = if handler.redeems_browser_fill_lease() {
         zeroize::Zeroizing::new(String::new())
     } else {
-        broker.resolve_secret(stored.item.clone()).await?
+        broker.resolve_secret(item.clone()).await?
     };
-    let title = stored.item.title.clone();
-    let username = stored
-        .item
+    let title = item.title.clone();
+    let username = item
         .username
         .as_ref()
         .map(|value| value.expose_secret().to_owned());

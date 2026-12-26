@@ -223,7 +223,7 @@ impl Broker {
     /// An untrusted row yields no grants: the owner is asked again instead.
     fn live_grants(&self) -> Result<Vec<TaskGrant>, BrokerError> {
         let mut grants: Vec<TaskGrant> =
-            signed_row::load(&*self.store()?, &self.identity, GRANTS_KEY).unwrap_or_default();
+            signed_row::load(&self.store()?, &self.identity, GRANTS_KEY).unwrap_or_default();
         let now = now_secs();
         grants.retain(|grant| grant.uses_left > 0 && now < grant.expires_at);
         Ok(grants)

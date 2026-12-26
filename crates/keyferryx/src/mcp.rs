@@ -217,10 +217,16 @@ pub struct AccessRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExecRequest {
+    /// Only for a lease from `request_access`; omit it to authorize and run in one call.
     lease_token: Option<String>,
+    /// Item id or exact title.
     item: Option<String>,
+    /// Environment variable that receives the value.
     env_name: Option<String>,
+    /// Absolute program path.
     program: Option<String>,
+    /// Shown to the owner when approval is needed.
+    reason: Option<String>,
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]
@@ -230,8 +236,12 @@ pub struct ExecRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HttpRequest {
+    /// Only for a lease from `request_access`; omit it to authorize and send in one call.
     lease_token: Option<String>,
+    /// Item id or exact title. The item decides the header and the allowed hosts.
     item: Option<String>,
+    /// Shown to the owner when approval is needed.
+    reason: Option<String>,
     method: String,
     url: String,
     #[serde(default)]
@@ -247,6 +257,25 @@ pub struct LeaseIdRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RevokeRequest {
     lease_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct NeedSecretRequest {
+    /// Name of the missing secret.
+    title: String,
+    /// `login`, `api_key`, `note` or `ssh_key`.
+    kind: String,
+    /// Why it is needed, shown to the owner.
+    reason: String,
+    /// Suggested hosts the value may be sent to.
+    #[serde(default)]
+    hosts: Vec<String>,
+    /// Suggested header, such as `Authorization`.
+    header: Option<String>,
+    /// Suggested text before the value, such as `Bearer `.
+    prefix: Option<String>,
+    /// Suggested website for a login.
+    origin: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -359,11 +388,19 @@ impl KeyferryxMcp {
         &self,
         Parameters(request): Parameters<ExecRequest>,
     ) -> CallToolResult {
-        let lease_token = match request.lease_token {
-            Some(token) => token,
-            None => {
-                return ToolFailure::bad_request("lease_token is required").result();
-            }
+        let Some(lease_token) = request.lease_token else {
+            let params = json!({
+                "item": request.item,
+                "program": request.program,
+                "args": request.args,
+                "env": request.env_name,
+                "cwd": request.cwd,
+                "reason": request.reason,
+            });
+            return match Self::request(self.client.as_ref(), "use.run", params).await {
+                Ok(reply) => Self::result(reply),
+                Err(error) => error.result(),
+            };
         };
         let params = json!({
             "lease_token": lease_token,
@@ -382,9 +419,19 @@ impl KeyferryxMcp {
 
     #[tool(description = "Sends a brokered HTTP request and never returns secret values.")]
     async fn http_request(&self, Parameters(request): Parameters<HttpRequest>) -> CallToolResult {
-        let lease_token = match request.lease_token {
-            Some(token) => token,
-            None => return ToolFailure::bad_request("lease_token is required").result(),
+        let Some(lease_token) = request.lease_token else {
+            let params = json!({
+                "item": request.item,
+                "method": request.method,
+                "url": request.url,
+                "headers": request.headers,
+                "body": request.body,
+                "reason": request.reason,
+            });
+            return match Self::request(self.client.as_ref(), "use.http", params).await {
+                Ok(reply) => Self::result(reply),
+                Err(error) => error.result(),
+            };
         };
         let params = json!({
             "lease_token": lease_token,
@@ -395,6 +442,28 @@ impl KeyferryxMcp {
             "body": request.body,
         });
         match Self::request(self.client.as_ref(), "http_request", params).await {
+            Ok(reply) => Self::result(reply),
+            Err(error) => error.result(),
+        }
+    }
+
+    #[tool(
+        description = "Asks the owner to register a missing secret and returns its item id, never its value. Never ask for the value in chat."
+    )]
+    async fn need_secret(
+        &self,
+        Parameters(request): Parameters<NeedSecretRequest>,
+    ) -> CallToolResult {
+        let params = json!({
+            "title": request.title,
+            "item_kind": request.kind,
+            "reason": request.reason,
+            "hosts": request.hosts,
+            "header": request.header,
+            "prefix": request.prefix,
+            "origin": request.origin,
+        });
+        match Self::request(self.client.as_ref(), "need", params).await {
             Ok(reply) => Self::result(reply),
             Err(error) => error.result(),
         }

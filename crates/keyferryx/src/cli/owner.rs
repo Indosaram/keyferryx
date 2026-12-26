@@ -7,10 +7,15 @@ use serde_json::{json, Value};
 use tokio::time::{sleep, Duration};
 
 use keyferryx_core::audit::parse_stats_window;
+use keyferryx_core::provider::{FIELD_PROVIDER, FIELD_REF, FIELD_REF_FIELD};
+use keyferryx_core::service::use_layer::{
+    FIELD_HTTP_HEADER, FIELD_HTTP_HOSTS, FIELD_HTTP_PREFIX,
+};
 
 use super::{
     read_secret, ApprovalsArgs, ApproveArgs, AuditCommand, BitwardenArgs, ClientTransport,
-    EditArgs, Error, ImportCommand, KdbxArgs, PolicyCommand, RevokeArgs, Surface,
+    EditArgs, Error, GrantCommand, ImportCommand, KdbxArgs, PolicyCommand, ProviderCommand,
+    RevokeArgs, SetArgs, Surface,
 };
 
 /// Checks broker readiness and prints the device id.
@@ -192,6 +197,75 @@ pub async fn audit(
                 .await
         }
     }
+}
+
+/// Lists, creates or removes task grants.
+pub async fn grant(
+    transport: &dyn ClientTransport,
+    command: &GrantCommand,
+) -> Result<Value, Error> {
+    let (method, params) = match command {
+        GrantCommand::List => ("grant.list", json!({})),
+        GrantCommand::Create(args) => (
+            "grant.create",
+            json!({
+                "item": args.item,
+                "principal": args.principal,
+                "limits": { "ttl_seconds": args.ttl, "max_uses": args.uses },
+            }),
+        ),
+        GrantCommand::Revoke(args) => ("grant.revoke", json!({ "grant_id": args.id })),
+    };
+    transport.call(Surface::Owner, method, params).await
+}
+
+/// Connects, unlocks or removes a password manager.
+pub async fn provider(
+    transport: &dyn ClientTransport,
+    command: &ProviderCommand,
+) -> Result<Value, Error> {
+    let (method, params) = match command {
+        ProviderCommand::List => ("provider.list", json!({})),
+        ProviderCommand::Connect(args) => (
+            "provider.connect",
+            json!({ "provider": args.provider, "path": args.path }),
+        ),
+        ProviderCommand::Disconnect(args) => {
+            ("provider.disconnect", json!({ "provider": args.provider }))
+        }
+        ProviderCommand::Unlock(args) => (
+            "provider.unlock",
+            json!({ "password": read_secret(args.stdin)? }),
+        ),
+        ProviderCommand::Lock => ("provider.lock", json!({})),
+    };
+    transport.call(Surface::Owner, method, params).await
+}
+
+/// Edits one item's link and delivery settings; settings not named stay as they are.
+pub async fn set(transport: &dyn ClientTransport, args: &SetArgs) -> Result<Value, Error> {
+    let mut settings = serde_json::Map::new();
+    if !args.hosts.is_empty() {
+        settings.insert(FIELD_HTTP_HOSTS.to_owned(), json!(args.hosts.join("\n")));
+    }
+    for (name, value) in [
+        (FIELD_HTTP_HEADER, &args.header),
+        (FIELD_HTTP_PREFIX, &args.prefix),
+        (FIELD_PROVIDER, &args.provider),
+        (FIELD_REF, &args.reference),
+        (FIELD_REF_FIELD, &args.field),
+    ] {
+        if let Some(value) = value {
+            settings.insert(name.to_owned(), json!(value));
+        }
+    }
+    transport
+        .call(
+            Surface::Owner,
+            "item.patch",
+            json!({ "id": args.id, "patch": { "settings": settings } }),
+        )
+        .await
 }
 
 /// Lists enrolled devices through the owner surface.

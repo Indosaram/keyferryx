@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use super::canary::{assert_no_canary, STEP};
 
 #[tokio::test]
-async fn mcp_tools_list_exposes_only_seven_agent_tools() {
+async fn mcp_tools_list_exposes_only_agent_tools() {
     // Given: the compiled `keyferryx mcp` binary speaking stdio JSON-RPC.
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_keyferryx"))
         .arg("mcp")
@@ -48,7 +48,7 @@ async fn mcp_tools_list_exposes_only_seven_agent_tools() {
     .expect("stdio exchange within bound");
     let _ = child.kill().await;
     assert_no_canary("mcp stdio transcript", transcript.as_bytes());
-    // Then: tools/list exposes ONLY the 7 agent tools and zero owner/reveal tools.
+    // Then: tools/list exposes only the agent tools and zero owner/reveal tools.
     let list_line = transcript
         .lines()
         .find(|line| {
@@ -73,6 +73,7 @@ async fn mcp_tools_list_exposes_only_seven_agent_tools() {
             "http_request",
             "lease_status",
             "list_items",
+            "need_secret",
             "request_access",
             "revoke_my_leases",
         ]

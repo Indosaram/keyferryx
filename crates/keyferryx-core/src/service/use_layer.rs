@@ -14,7 +14,9 @@ use crate::lease::{ArgSlot, ExecLeaseInput, HttpPurpose, LeasePurpose};
 use crate::store::{Item, ItemId, SecretString};
 
 use super::broker::{Broker, BrokerError};
-use super::protocol::{Principal, WirePurpose};
+use super::protocol::{
+    ApprovalInfo, ApprovalKind, ApprovalOutcome, NeedRequest, Principal, WirePurpose,
+};
 
 /// Field holding the newline-separated hosts the value may be sent to.
 pub const FIELD_HTTP_HOSTS: &str = "kfx.http.hosts";
@@ -77,7 +79,8 @@ struct RunUse {
     reason: Option<String>,
 }
 
-fn find_item(broker: &Broker, wanted: &str) -> Result<Item, BrokerError> {
+/// Finds one item by id or exact title.
+pub(super) fn find_item(broker: &Broker, wanted: &str) -> Result<Item, BrokerError> {
     let store = broker.store()?;
     let id = match ItemId::try_from(wanted.to_owned()) {
         Ok(id) => id,
@@ -202,4 +205,42 @@ pub(super) async fn run(
     .await
     .map_err(BrokerError::Exec)?;
     Ok(serde_json::to_value(result)?)
+}
+
+/// Handles `need`: returns the item with this title, or waits for the owner to register one.
+///
+/// # Errors
+/// Returns a bad request for an empty title or reason, or the owner's refusal.
+pub(super) async fn need(
+    broker: &Arc<Broker>,
+    principal: &Principal,
+    params: &Value,
+) -> Result<Value, BrokerError> {
+    let request: NeedRequest = serde_json::from_value(params.clone())?;
+    if request.title.trim().is_empty() || request.reason.trim().is_empty() {
+        return Err(BrokerError::BadRequest(
+            "title and reason are required".to_owned(),
+        ));
+    }
+    match find_item(broker, &request.title) {
+        Ok(item) => return Ok(json!({ "item": item.id, "registered": false })),
+        Err(BrokerError::Use(UseError::ItemNotFound)) => {}
+        Err(error) => return Err(error),
+    }
+    let info = ApprovalInfo {
+        id: uuid::Uuid::new_v4(),
+        kind: ApprovalKind::Need(request),
+        principal: principal.as_str().to_owned(),
+        item_id: None,
+        requested_ttl: 0,
+        requested_uses: 0,
+        exec_details: None,
+    };
+    match broker.await_approval(info, None).await? {
+        ApprovalOutcome::Provided(item) => Ok(json!({ "item": item, "registered": true })),
+        ApprovalOutcome::Rejected { timeout } => Err(BrokerError::Rejected { timeout }),
+        ApprovalOutcome::Lease(_) | ApprovalOutcome::Register { .. } => {
+            Err(BrokerError::Transport("wrong approval outcome".into()))
+        }
+    }
 }

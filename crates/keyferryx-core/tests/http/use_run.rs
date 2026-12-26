@@ -68,38 +68,6 @@ async fn a_shell_needs_its_own_approval() {
 }
 
 #[tokio::test]
-async fn a_program_gets_the_value_and_its_output_comes_back_redacted() {
-    let mut harness = Harness::new();
-    harness.item(ITEM);
-    let run = json!({ "item": ITEM, "program": printenv(), "args": [ENV], "env": ENV });
-    let reply = harness.approved("use.run", run).await.expect("use.run");
-    // `printenv NAME` exits 0 only when the variable was set.
-    assert_eq!(reply["exit_code"], json!(0));
-    assert!(!reply.to_string().contains(SECRET));
-    harness.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_shell_needs_its_own_approval() {
-    let mut harness = Harness::new();
-    harness.item(ITEM);
-    let broker = Arc::clone(&harness.broker);
-    let run = json!({ "item": ITEM, "program": "/bin/sh", "args": ["-c", "true"], "env": ENV });
-    let owner = async {
-        let id = next_approval(&broker).await.id;
-        assert!(broker.owner_decide(id, true, None, false).await.is_err());
-        assert_eq!(broker.pending_approvals().expect("pending"), 1);
-        broker
-            .owner_decide(id, true, None, true)
-            .await
-            .expect("approve the interpreter");
-    };
-    let (reply, ()) = tokio::join!(harness.dispatch("use.run", run), owner);
-    assert_eq!(reply.expect("use.run")["exit_code"], json!(0));
-    harness.shutdown().await;
-}
-
-#[tokio::test]
 async fn another_machine_runs_exactly_the_program_the_owner_approved() {
     let harness = Harness::new();
     harness.item(ITEM);

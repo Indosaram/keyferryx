@@ -8,7 +8,7 @@ use keyferryx_core::lease::hash_executable;
 use keyferryx_core::service::exec::{run_sealed, ExecError};
 use keyferryx_core::service::holder::machine_principal;
 use keyferryx_core::service::protocol::ApprovalInfo;
-use keyferryx_core::service::use_layer::RemoteRun;
+use keyferryx_core::service::use_layer::{RemoteFill, RemoteRun};
 use keyferryx_core::service::Broker;
 use serde_json::json;
 
@@ -112,5 +112,45 @@ async fn another_machine_runs_exactly_the_program_the_owner_approved() {
         run_sealed(&other, None, &grant.secret, &grant.title).await,
         Err(ExecError::ProgramChanged)
     ));
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn another_machine_fills_only_the_site_its_login_belongs_to() {
+    let harness = Harness::new();
+    let id = harness.item(ITEM);
+    let patch =
+        serde_json::from_value(json!({ "origin": "https://example.com", "username": "me" }));
+    harness
+        .broker
+        .owner_item_patch(&id, patch.expect("patch"))
+        .expect("set the site");
+    let broker = Arc::clone(&harness.broker);
+    let principal = machine_principal("linux-1", "ferryx:ws:pane").expect("name");
+    let fill = |origin: &str| RemoteFill {
+        item: ITEM.to_owned(),
+        origin: origin.to_owned(),
+        reason: "sign in".to_owned(),
+    };
+
+    assert!(broker
+        .host_remote_fill(&principal, fill("https://example.com.evil.test"))
+        .await
+        .is_err());
+    assert_eq!(broker.pending_approvals().expect("pending"), 0);
+
+    let owner = async {
+        let id = next_approval(&broker).await.id;
+        broker.owner_decide(id, true, None, false).await
+    };
+    let (grant, decided) = tokio::join!(
+        broker.host_remote_fill(&principal, fill("https://example.com")),
+        owner
+    );
+    decided.expect("approve");
+    let grant = grant.expect("grant");
+    assert_eq!(grant.secret.as_str(), SECRET);
+    assert_eq!(grant.username.as_deref(), Some("me"));
+    assert_eq!(grant.origin, "https://example.com");
     harness.shutdown().await;
 }

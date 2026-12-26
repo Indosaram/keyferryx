@@ -554,7 +554,7 @@ pub(super) async fn browser_fill(
 }
 
 /// True when `origin` equals `item_origin` or shares a wildcard suffix match.
-fn origin_allowed(item_origin: &str, origin: &str) -> bool {
+pub(super) fn origin_allowed(item_origin: &str, origin: &str) -> bool {
     if item_origin == origin {
         return true;
     }

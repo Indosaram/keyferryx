@@ -38,7 +38,7 @@ One request performs authorization and use. The agent never handles a lease toke
 | --- | --- | --- |
 | `use.http` | item, method, url, headers, body, reason | status, headers, redacted body |
 | `use.run` | item, program, args, env name, cwd, reason | exit code, redacted output |
-| `use.fill` | item, tab, origin, reason | filled or a typed refusal |
+| `use.fill` | item, tab, reason | filled or a typed refusal |
 | `need` | title, kind, reason, suggested hosts | item id after the owner registers it |
 
 `item` is an id or an exact title. A title matching several items is refused as `ITEM_AMBIGUOUS`.

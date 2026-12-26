@@ -32,8 +32,8 @@ pub type HolderFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, HolderErro
 
 /// Host hook that reaches the machine holding the vault.
 ///
-/// `use.run` is the host's to complete: it must run the program on this machine with a value the
-/// holder sealed to it, and return only the redacted result.
+/// `use.run` and `use.fill` are the host's to complete: it must run the program or fill the tab on
+/// this machine with a value the holder sealed to it, and never return that value.
 pub trait Holder: Send + Sync {
     /// Performs one of [`HOLDER_METHODS`] for a local principal.
     fn call<'a>(&'a self, principal: &'a str, method: &'a str, params: Value) -> HolderFuture<'a>;
@@ -89,8 +89,9 @@ pub fn machine_principal(machine_id: &str, claimed: &str) -> Result<Principal, B
     })
 }
 
-/// Serves one request from another machine. It is never forwarded again, and `use.run` is refused
-/// because the program must run on that machine: see [`Broker::host_remote_run`].
+/// Serves one request from another machine. It is never forwarded again. `use.run` and `use.fill`
+/// are refused because the program and the tab are on that machine: see
+/// [`Broker::host_remote_run`] and [`Broker::host_remote_fill`].
 ///
 /// # Errors
 /// Returns the same errors as the local agent surface.
@@ -104,7 +105,6 @@ pub async fn serve_machine(
         "list_items" => super::agent::list_items(broker),
         "need" => super::use_layer::need(broker, principal, params).await,
         "use.http" => super::use_layer::http(broker, principal, params).await,
-        "use.fill" => super::agent::browser_fill(broker, principal, params).await,
         _ => Err(BrokerError::MethodNotAvailable),
     }
 }

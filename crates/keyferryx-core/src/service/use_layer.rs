@@ -292,6 +292,33 @@ pub struct RemoteRunGrant {
     pub secret: Zeroizing<String>,
 }
 
+/// One browser fill on a machine that does not hold the vault.
+#[derive(Clone, Debug)]
+pub struct RemoteFill {
+    /// Item id or exact title.
+    pub item: String,
+    /// Origin that machine read from the live tab.
+    pub origin: String,
+    /// Shown to the owner when approval is needed.
+    pub reason: String,
+}
+
+/// An authorized remote fill. The caller must seal `secret` to the machine that asked.
+pub struct RemoteFillGrant {
+    /// Lease consumed for this fill.
+    pub lease_id: uuid::Uuid,
+    /// Item in use.
+    pub item_id: ItemId,
+    /// Item title.
+    pub title: String,
+    /// Username to enter with the value.
+    pub username: Option<String>,
+    /// The only origin the value was approved for.
+    pub origin: String,
+    /// The value.
+    pub secret: Zeroizing<String>,
+}
+
 impl Broker {
     /// Authorizes one run on another machine under the same policy, grants and owner approval as
     /// a local run. This is a host API: it returns the value and is never on the agent surface.
@@ -323,6 +350,76 @@ impl Broker {
         {
             *interpreter_approved = is_interpreter(program_path);
         }
+        self.consume_remote(principal, &item, &grant, "remote_exec")?;
+        Ok(RemoteRunGrant {
+            lease_id: grant.lease_id,
+            item_id: item.id.clone(),
+            title: item.title.clone(),
+            purpose,
+            expires_at: grant.expires_at,
+            secret: self.resolve_secret(item).await?,
+        })
+    }
+
+    /// Authorizes one fill of a browser tab on another machine. The item must name the origin it
+    /// belongs to. This is a host API: it returns the value and is never on the agent surface.
+    ///
+    /// # Errors
+    /// Returns lookup, authorization, provider or audit failures.
+    pub async fn host_remote_fill(
+        self: &Arc<Self>,
+        principal: &Principal,
+        fill: RemoteFill,
+    ) -> Result<RemoteFillGrant, BrokerError> {
+        let item = find_item(self, &fill.item)?;
+        let allowed = item
+            .origin
+            .as_deref()
+            .is_some_and(|origin| super::agent::origin_allowed(origin, &fill.origin));
+        if !allowed {
+            self.record_denied(
+                Event::LeaseDenied,
+                principal.as_str(),
+                Some(item.id.clone()),
+                None,
+                "origin_mismatch",
+            )?;
+            return Err(BrokerError::Denied);
+        }
+        let purpose = Purpose::BrowserFill {
+            origin: fill.origin.clone(),
+        };
+        let grant = super::agent::authorize(
+            self,
+            principal,
+            item.id.clone(),
+            WirePurpose::from_lease(&purpose),
+            purpose,
+            fill.reason,
+        )
+        .await?;
+        self.consume_remote(principal, &item, &grant, "remote_browser_fill")?;
+        Ok(RemoteFillGrant {
+            lease_id: grant.lease_id,
+            item_id: item.id.clone(),
+            title: item.title.clone(),
+            username: item
+                .username
+                .as_ref()
+                .map(|value| value.expose_secret().to_owned()),
+            origin: fill.origin,
+            secret: self.resolve_secret(item).await?,
+        })
+    }
+
+    /// Spends the one use of a lease whose operation finishes on another machine.
+    fn consume_remote(
+        &self,
+        principal: &Principal,
+        item: &Item,
+        grant: &super::protocol::LeaseGrant,
+        operation: &str,
+    ) -> Result<(), BrokerError> {
         {
             let mut store = self.store()?;
             let mut leases = self.lease_state(&store)?;
@@ -342,16 +439,9 @@ impl Broker {
             principal.as_str(),
             Some(item.id.clone()),
             Some(grant.lease_id),
-            Some("remote_exec".to_owned()),
+            Some(operation.to_owned()),
             None,
         )?;
-        Ok(RemoteRunGrant {
-            lease_id: grant.lease_id,
-            item_id: item.id.clone(),
-            title: item.title.clone(),
-            purpose,
-            expires_at: grant.expires_at,
-            secret: self.resolve_secret(item).await?,
-        })
+        Ok(())
     }
 }

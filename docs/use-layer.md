@@ -1,7 +1,7 @@
 # Use layer contract
 
-Status: design contract for the provider and use layer. A section describes shipped behavior only
-once its code and tests are on `main`.
+Code: `provider.rs`, `service/use_layer.rs`, `service/grants.rs`, `service/holder.rs` and
+`service/approvers.rs` in `keyferryx-core`.
 
 Keyferryx sits between an agent and the place a secret is stored. The agent names an item and an
 operation. The broker resolves the value, performs the operation and returns the redacted result.
@@ -71,7 +71,10 @@ machine's own claim, so a grant is only as narrow as the owner's trust in that m
 - `use.http` runs on the holder. The remote machine receives only the redacted response.
 - `use.run` runs on the remote machine. The holder seals the value to that machine's attach key for a
   program digest the owner approved for that machine. The program is never looked up on the holder.
-- `need` and approvals open on the holder, or on another enrolled device through attested approval.
+- `need` and approvals open on the holder, or on another enrolled device or accepted phone through
+  attested approval.
+- A phone is an approver: the owner accepts its signing key once, with OS presence. It holds no vault
+  data. Its signature covers the exact request, the limits and, for `need`, the item text.
 - When the holder is unreachable the request fails with `HOLDER_OFFLINE`.
 
 Machines that hold their own copy through device sync use it locally and do not need a holder. Device

@@ -8,3 +8,6 @@ mod refused;
 mod shared;
 #[path = "http/use_http.rs"]
 mod use_http;
+#[cfg(unix)]
+#[path = "http/use_run.rs"]
+mod use_run;

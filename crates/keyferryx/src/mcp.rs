@@ -21,9 +21,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// Timeout for one broker request. Must exceed the broker's approval window so
-/// an Ask-path request can wait for the owner's full decision time.
-pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
+/// Timeout for one broker request. It exceeds the approval window (120 s) plus the longest use
+/// that follows it (a 60 s program run) and the trip to a holder on another machine, so the client
+/// never gives up on work that is still going to happen.
+pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(240);
 
 /// Agent-surface transport used by the MCP server.
 ///

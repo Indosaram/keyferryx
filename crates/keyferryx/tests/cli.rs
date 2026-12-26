@@ -134,6 +134,35 @@ async fn client_calls_only_the_selected_surface() {
     );
 }
 
+#[tokio::test]
+async fn one_request_commands_use_the_agent_surface_and_setup_uses_the_owner_surface() {
+    for (args, surface, method) in [
+        (
+            "exec --item key --env K --program /usr/bin/env",
+            Surface::Agent,
+            "use.run",
+        ),
+        (
+            "http --item key --method GET --url https://a.example/",
+            Surface::Agent,
+            "use.http",
+        ),
+        ("fill --item login --tab 1", Surface::Agent, "use.fill"),
+        ("need Token --reason deploy", Surface::Agent, "need"),
+        ("grant list", Surface::Owner, "grant.list"),
+        ("provider list", Surface::Owner, "provider.list"),
+    ] {
+        let transport = RecordingTransport::default();
+        let argv: Vec<std::ffi::OsString> = args.split(' ').map(Into::into).collect();
+        keyferryx::cli::run(&argv, &transport).await;
+        assert_eq!(
+            transport.calls().last(),
+            Some(&(surface, method.to_owned())),
+            "{args}"
+        );
+    }
+}
+
 #[test]
 fn mcp_is_a_stub_with_exit_four() {
     // Given: the compiled binary with closed stdio.

@@ -259,3 +259,16 @@ control what the owner leaves visible on screen. That residual is attacker model
 - [docs/comparison.md](docs/comparison.md) for how other tools position their agent access.
 - [docs/architecture.md](docs/architecture.md) for where each boundary is enforced in the tree.
 - [docs/sources.md](docs/sources.md) for the dated URLs behind every external claim. Bracketed IDs such as `[1P1]`, `[B2]`, `[O3]`, and `[I1]` are keys into that index.
+
+### One-request use, holders and phone approvers
+
+- Where a value may go comes from the item, which only the owner edits. An agent cannot add a host.
+- A grant replaces repeated prompts, not the decision: creating one needs presence, or a signature
+  from an accepted phone that covers its limits. Every use rechecks expiry, count and revocation.
+- A holder authenticates only the asking machine. The name after `machine:<id>/` is that machine's
+  own claim, so a grant for one of its agents is really a grant for that machine.
+- `use.run` on another machine gives that machine the value for the life of the program.
+- An accepted phone can approve anything this broker can ask. Losing it unlocked is like losing
+  presence on this machine; remove it from the approver list.
+- A linked item is only as protected as the `op` or `bw` session behind it. The broker refuses a
+  provider program that changed since the owner connected it.

@@ -8,10 +8,14 @@ Status: early development. This is not a released binary yet. Build from source 
 
 An untrusted coding agent runs under your OS user. It can read your files and connect to your sockets. Today that usually means API keys land in environment variables, dotfiles, tool output, or model context. Keyferryx moves the decision to a broker that holds the vault and the OS keystore identity. The agent sends a request. The broker checks policy, asks you for a decision, and uses the secret only inside its own process. The agent receives a lease token, never the value.
 
-The two agent-facing delivery paths implemented now are:
+An agent names an item and an operation. One request authorizes and performs it:
 
-- `keyferryx exec` runs a canonical, hash-pinned program with the secret in one environment variable and a cleared child environment.
-- `keyferryx http` sends the value in exactly one allowlisted header, to allowlisted hosts, with no automatic redirects.
+- `keyferryx http` sends the value in the item's one header, only to the hosts set on that item.
+- `keyferryx exec` runs a hash-pinned program with the value in one environment variable and a cleared child environment.
+- `keyferryx fill` fills a login form through a host that drives a browser, such as Ferryx.
+- `keyferryx need` asks you to register a secret that is not in the vault yet and prints its item id.
+
+The value itself can live here, in 1Password or in Bitwarden. An item linked to one of those stores only a reference, and the broker reads the value when it is used. For a longer task, approve ahead with `keyferryx grant create`: one item, one agent, an expiry and a number of uses. See [docs/use-layer.md](docs/use-layer.md).
 
 `keyferryx reveal` exists but is not an agent path: it is an owner command that prints a value to you, after a fresh OS presence check in the broker. The agent surface has no reveal method at all.
 
@@ -65,7 +69,22 @@ export KEYFERRYX_SESSION_TOKEN='<printed-capability>'
 ./target/release/keyferryx whoami
 ```
 
-The CLI exposes request purposes `browser:<origin>` and `ssh:<host>` through `request --purpose`. `exec` and `http` need a lease whose purpose matches the target program or host, issued by a host that constructs those wire purposes. See [docs/demo.md](docs/demo.md) for the exact command sequence and exit codes.
+Tell the broker where the value may go, then use it. The agent waits while you approve:
+
+```sh
+./target/release/keyferryx set <item-id> --host api.example.com --header Authorization --prefix 'Bearer '
+./target/release/keyferryx http --item demo-key --method GET --url https://api.example.com/v1/me --reason 'check the account'
+./target/release/keyferryx exec --item demo-key --env API_KEY --program /usr/bin/printenv -- API_KEY
+```
+
+To keep the value in another manager, connect it once and link the item:
+
+```sh
+./target/release/keyferryx provider connect onepassword
+./target/release/keyferryx set <item-id> --provider onepassword --ref 'op://Private/Example/credential'
+```
+
+The older lease flow stays available: `request --purpose` takes `browser:<origin>` or `ssh:<host>`, and `exec` and `http` accept `--lease`. See [docs/demo.md](docs/demo.md) for the exact command sequence and exit codes.
 
 ### CLI surface used above
 
@@ -75,8 +94,13 @@ The CLI exposes request purposes `browser:<origin>` and `ssh:<host>` through `re
 | `add <kind>` | `--title`, `--username`, `--origin`, `--tag`, `--stdin` |
 | `list` | `--agent` (plus global flags) |
 | `request` | `--item`, `--purpose`, `--reason` |
-| `exec` | `--item`, `--env`, `--lease`, `--program`, then trailing argv after `--` |
-| `http` | `--item`, `--method`, `--url`, `--lease`, `--header`, `--body` |
+| `exec` | `--item`, `--env`, `--program`, `--cwd`, `--reason`, `--lease`, then trailing argv after `--` |
+| `http` | `--item`, `--method`, `--url`, `--header`, `--body`, `--reason`, `--lease` |
+| `fill` | `--item`, `--tab`, `--reason` |
+| `need <title>` | `--reason`, `--kind`, `--host`, `--header`, `--prefix`, `--origin` |
+| `set <id>` | `--host`, `--header`, `--prefix`, `--provider`, `--ref`, `--field` |
+| `grant` | `list`, `create --item --principal --ttl --uses`, `revoke <id>` |
+| `provider` | `list`, `connect <name> [--path]`, `disconnect <name>`, `unlock [--stdin]`, `lock` |
 | `audit verify` | none (plus global flags) |
 | `audit stats` | `--since` (`s`/`m`/`h`/`d` suffix or seconds; default `24h`) |
 | `audit tail` | `--n` (default 50) |
@@ -130,7 +154,9 @@ Cursor (`~/.cursor/mcp.json`):
 
 Codex (`~/.codex/config.toml`, written by its own CLI): `codex mcp add keyferryx -- /absolute/path/to/keyferryx mcp`, with `KEYFERRYX_HOME` and `KEYFERRYX_SESSION_TOKEN` exported in the environment Codex runs under.
 
-The tools are `list_items`, `request_access`, `exec_with_secret`, `http_request`, `lease_status`, `revoke_my_leases`, and `browser_fill_login`. None returns a secret value. `browser_fill_login` returns `isError` unless the host advertises `browserFill`, which the standalone broker does not. There is no network MCP transport.
+The tools are `list_items`, `request_access`, `exec_with_secret`, `http_request`, `need_secret`, `lease_status`, `revoke_my_leases`, and `browser_fill_login`. None returns a secret value. `browser_fill_login` returns `isError` unless the host advertises `browserFill`, which the standalone broker does not. There is no network MCP transport.
+
+For agents that read skills instead of MCP, install [skills/keyferryx/SKILL.md](skills/keyferryx/SKILL.md).
 
 ## Standalone keyferryx versus Ferryx
 
@@ -141,7 +167,7 @@ Ferryx is a separate project that hosts the same `keyferryx-core` broker inside 
 | Broker process | `keyferryx daemon` in your terminal or service manager | embedded in the Ferryx daemon, with rolling handover and one writer epoch |
 | Agent identity | `keyferryx register` plus a presence-approved capability in `KEYFERRYX_SESSION_TOKEN` | per-session capability minted when a terminal pane spawns |
 | Surfaces | `agent.sock` and `owner.sock` under `KEYFERRYX_HOME` | two endpoints in the Ferryx runtime dir, plus optional `vault mcp` |
-| Remote machines | not built into this repo | relay-carried sealed leases and SAS device enrollment in the Ferryx branch |
+| Remote machines | `service::holder` lets a host pass requests to the machine that holds the vault; no transport here | requests travel over the paired end-to-end channel, and a phone can approve |
 | UI | none here | approval card, Passwords and Secrets panel, audit view |
 
 Both share the same core rules: presence-gated owner actions, policy evaluation before lease issue, signed leases, and hash-chained audit events.
